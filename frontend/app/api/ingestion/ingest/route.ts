@@ -1,32 +1,42 @@
 import { randomUUID } from "node:crypto";
 import { readJob, startJob } from "@/lib/jobs";
 
+// One button, one command: `benpos ingest` parses new drops and rebuilds the
+// db only when something was added. `process` / `builddb` stay available for
+// forcing a half of it from the console.
+type Step = "ingest" | "process" | "builddb";
+
+const COMMON = ["--output", "processed", "--company-map", "company_map.csv"];
+
 export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as {
-    step?: string;
-    ca?: string;
-    emit?: string;
+    step?: Step;
     force?: boolean;
   };
+  const step: Step = body.step === "process" || body.step === "builddb" ? body.step : "ingest";
   const jobId = randomUUID().slice(0, 8);
-  if (body.step === "builddb") {
-    const args = ["build-db", "--output", "processed", "--wait", "120"];
-    if (body.ca) args.push("--ca", body.ca, "--company-map", "company_map.csv");
-    startJob(jobId, "build-db", args);
-  } else {
-    const args = [
-      "process",
-      "--input",
-      "data",
-      "--output",
-      "processed",
-      "--company-map",
-      "company_map.csv",
-      "--emit",
-      body.emit === "csv" || body.emit === "both" ? body.emit : "parquet",
-    ];
+
+  if (step === "builddb") {
+    startJob(jobId, "build-db", ["build-db", ...COMMON, "--wait", "120"]);
+  } else if (step === "process") {
+    const args = ["process", "--input", "data", ...COMMON, "--emit", "parquet"];
     if (body.force) args.push("--force");
     startJob(jobId, "process", args);
+  } else {
+    const args = [
+      "ingest",
+      "--input",
+      "data",
+      ...COMMON,
+      "--ca-dir",
+      "data/ca",
+      "--emit",
+      "parquet",
+      "--wait",
+      "120",
+    ];
+    if (body.force) args.push("--force");
+    startJob(jobId, "ingest", args);
   }
   return Response.json({ jobId });
 }

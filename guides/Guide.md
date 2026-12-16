@@ -8,6 +8,8 @@ D:\BENPOS\scripts\upload-to-s3.cmd
 
 The uploader scans a local folder recursively and uploads files whose S3 keys do not already exist. It never deletes local files, overwrites existing S3 objects, or deletes S3 objects.
 
+Sections 1–6 cover producing the archive. Sections 7–8 cover consuming it: the scheduled ingest job on the desk, the read-only key the frontend uses, and replaying the archive from scratch.
+
 ## 1. Prerequisites
 
 Before running the uploader, confirm that:
@@ -458,3 +460,187 @@ Check the next run time and schedule type. For the weekly example, the task shou
 - Files that failed previously are retried.
 - A missed run starts when the computer next becomes available if the missed-start option is enabled.
 - The computer must be powered on for the task to run.
+
+## 7. Schedule the ingest job
+
+Uploading is only half the loop. A second, independent task parses the drops on the desk:
+
+```cmd
+cd /d D:\BENPOS
+set PYTHONPATH=src
+python -m benpos ingest --input data --output processed --company-map company_map.csv
+```
+
+`PYTHONPATH=src` is required: the package lives in `src/` and is not installed. The frontend sets the same variable when it runs the command.
+
+What it does:
+
+1. Reads `data/*.txt` (and the newest `data/ca/*.csv` as the corporate-action file).
+2. Skips every file whose name and MD5 are already recorded in `processed/_manifest.csv`.
+3. Rebuilds `processed/benpos.duckdb` **only** when at least one drop was actually added.
+4. Exits `0` when there was nothing new, so a quiet 15-minute run is not an error.
+
+Confirm it works before scheduling it:
+
+```cmd
+cd /d D:\BENPOS
+set PYTHONPATH=src
+python -m benpos ingest --input data --output processed --company-map company_map.csv
+```
+
+A run with no new drops prints:
+
+```text
+ingest: 0 new manifest row(s) (8 -> 8)
+ingest: nothing new, skipping build-db
+```
+
+### Create the second task
+
+Create it the same way as **BENPOS S3 Upload** in section 6, with these differences:
+
+| Field | Value |
+|---|---|
+| Name | `BENPOS Ingest` |
+| Trigger | Daily, repeat every 15 minutes, indefinitely |
+| Program/script | `C:\Windows\System32\cmd.exe` |
+| Add arguments | `/d /c "cd /d D:\BENPOS && set PYTHONPATH=src && python -m benpos ingest --input data --output processed --company-map company_map.csv >> D:\BENPOS\processed\_ingest_task.log 2>&1"` |
+| Start in | `D:\BENPOS` |
+
+Use the same Windows account as the uploader task. If `python` is not on that account's `PATH`, replace it with the full path to `python.exe`.
+
+### The two tasks are independent
+
+- Neither task calls the other, and neither waits for the other.
+- Both are idempotent, so the order does not matter: uploading first or ingesting first gives the same end state.
+- Keep **If the task is already running: Do not start a new instance** on both.
+- If a run holds `benpos.duckdb` and another process needs it, the writer retries for 120 seconds (`--wait 120` is the default) and then exits nonzero. Task Scheduler reports that as `0x1`; close whatever holds the database, or raise `--wait`.
+
+### Verify
+
+```cmd
+schtasks /Query /TN "BENPOS Ingest" /V /FO LIST
+```
+
+and
+
+```cmd
+powershell -Command "Get-Content D:\BENPOS\processed\_ingest_task.log -Tail 20"
+```
+
+The scheduled log and the log written by **Ingest now** on the `/ingestion` page are separate files, so a manual run never overwrites the task's history.
+
+## 8. Consume the archive
+
+### What lands in the bucket
+
+| S3 prefix | Contents | Written by |
+|---|---|---|
+| `raw-data/` | every file under `D:\BENPOS\data`, relative path preserved | the uploader |
+| `raw-data/ca/` | `D:\BENPOS\data\ca\*.csv` (corporate actions) | the uploader |
+
+`processed/` (Parquet, `_manifest.csv`, `benpos.duckdb`) is **not** uploaded. It is derived data and can be rebuilt from the archive.
+
+### A read-only key for the desk
+
+The frontend only lists objects, so give it its own key:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListBENPOSArchive",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": "arn:aws:s3:::YOUR-BUCKET-NAME"
+    }
+  ]
+}
+```
+
+That is enough for the listing the status page performs. If you later add object downloads, also grant `s3:GetObject` on `arn:aws:s3:::YOUR-BUCKET-NAME/raw-data/*`.
+
+Do not reuse the uploader's write key in the web application.
+
+### Frontend configuration
+
+Put these in `frontend/.env.local`:
+
+| Variable | Example | Purpose |
+|---|---|---|
+| `S3_BUCKET` | `benpos-bucket` | bucket the uploader writes to |
+| `S3_PREFIX` | `raw-data/` | prefix the status page scans |
+| `S3_REGION` | `ap-southeast-2` | region for the AWS CLI calls |
+| `S3_READ_KEY_ID` | `AKIA...` | read-only access key id |
+| `S3_READ_SECRET` | `...` | read-only secret |
+
+If `S3_READ_KEY_ID` and `S3_READ_SECRET` are omitted, the AWS default credential chain is used. On a laptop that resolves to the uploader's profile, which also has write rights; acceptable locally, not on a shared host.
+
+The frontend shells out to the AWS CLI, so `aws` must be installed and on the `PATH` of the account running `next`.
+
+### The `/ingestion` status page
+
+The page is read-only. It lists the archive and joins each object with the desk's own parse results:
+
+- `processed/_manifest.csv` supplies rows, date, ISIN, depository and processed time.
+- `processed/validation_report.csv` supplies the flagged-row count.
+
+Each row shows one of three states:
+
+| State | Meaning |
+|---|---|
+| `ingested` | object is in the bucket and in the manifest |
+| `pending` | the object exists but no matching parse is recorded yet |
+| `not local` | object is in the bucket but has no file under `data/` — e.g. another machine's drop |
+
+`not local` objects are **never** downloaded automatically. They are visible so the archive is not silently incomplete.
+
+Two controls:
+
+- **Refresh** bypasses the 60-second server cache.
+- **Ingest now** runs the same command as the scheduled task, streaming its log, and offers a **FORCE REPROCESS** checkbox for a deliberate full re-parse.
+
+If the bucket listing fails (wrong key, wrong bucket, no `aws`), an archive-unavailable banner appears and the local ingest button keeps working.
+
+### Replay from the archive
+
+`.github/workflows/ingest.yml` is a manual workflow:
+
+1. Open **Actions** → **ingest-replay** → **Run workflow**.
+2. Optionally set a `prefix` (default `raw-data/`).
+3. The job downloads every object under the prefix into an empty `work/`, reparses all of it, rebuilds the DuckDB store, and publishes to MotherDuck only when `MOTHERDUCK_TOKEN` is set.
+
+It refuses to run into a non-empty work directory, and it never deletes or modifies bucket objects. The log artifact is named `replay-log`.
+
+Actions secrets:
+
+```text
+S3_BUCKET
+S3_REGION
+AWS_ACCESS_KEY_ID
+AWS_SECRET_ACCESS_KEY
+MOTHERDUCK_TOKEN   (optional)
+MD_DATABASE        (default benpos)
+```
+
+The same driver runs locally for a laptop replay:
+
+```cmd
+cd /d D:\BENPOS
+set S3_BUCKET=benpos-bucket
+set S3_REGION=ap-southeast-2
+set WORK_ROOT=D:\BENPOS\work
+python .github\scripts\cloud_ingest.py
+```
+
+`WORK_ROOT` defaults to `work` under the current directory and must be empty; the replay downloads the whole prefix into it and leaves it there for inspection.
+
+### Guarantees to keep in mind
+
+- The bucket is append-only: the uploader skips existing keys and no code path deletes objects.
+- Deleting a local file does not delete the archive; the object simply becomes `not local`.
+- `processed/` is disposable. A replay from the archive reproduces it, which is why the archive, not the Parquet, is the system of record.

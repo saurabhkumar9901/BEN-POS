@@ -1,22 +1,23 @@
-name: ingest
+name: ingest-replay
+
+# Manual disaster-recovery rebuild: pull the permanent S3 archive, parse it,
+# rebuild the DuckDB store and (when a token is configured) publish to
+# MotherDuck. Scheduled ingest runs on the desk (`python -m benpos ingest`),
+# not here; this workflow exists for the case where the desk is gone.
 
 on:
   workflow_dispatch:
     inputs:
-      keys:
-        description: "Newline-separated Supabase keys of BENPOS .txt drops"
-        required: true
-        type: string
-      ca_key:
-        description: "Supabase key of the CA .csv (optional)"
+      prefix:
+        description: "S3 prefix to replay"
         required: false
+        default: "raw-data/"
         type: string
-        default: ""
 
 jobs:
-  ingest:
+  replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -27,22 +28,20 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Ingest to MotherDuck
+      - name: Replay archive
         env:
-          BENPOS_KEYS: ${{ inputs.keys }}
-          CA_KEY: ${{ inputs.ca_key }}
-          S3_ENDPOINT_URL: ${{ secrets.SUPABASE_S3_ENDPOINT }}
-          S3_KEY_ID: ${{ secrets.SUPABASE_S3_KEY_ID }}
-          S3_SECRET: ${{ secrets.SUPABASE_S3_SECRET }}
-          S3_REGION: ${{ secrets.SUPABASE_S3_REGION }}
-          S3_BUCKET: ${{ secrets.SUPABASE_BUCKET }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_PREFIX: ${{ inputs.prefix }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           MOTHERDUCK_TOKEN: ${{ secrets.MOTHERDUCK_TOKEN }}
           MD_DATABASE: ${{ secrets.MD_DATABASE }}
-        run: python .github/scripts/cloud_ingest.py 2>&1 | tee work-ingest.log
+        run: python .github/scripts/cloud_ingest.py 2>&1 | tee replay.log
 
       - name: Upload log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: ingest-log
-          path: work-ingest.log
+          name: replay-log
+          path: replay.log

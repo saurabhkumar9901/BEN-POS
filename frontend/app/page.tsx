@@ -107,7 +107,8 @@ async function Metrics() {
           <div>
             <strong className="block text-[18px] font-bold">No data ingested yet.</strong>
             <span className="font-mono text-[11px]">
-              This store is empty — upload BENPOS drops and run the pipeline to populate it.
+              This store is empty — copy BENPOS drops into the data folder and run ingest to
+              populate it.
             </span>
           </div>
           <Link

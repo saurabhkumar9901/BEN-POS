@@ -19,11 +19,6 @@ export function jobPaths(jobId: string) {
   };
 }
 
-export function safeName(name: string): string {
-  const base = path.basename(name).replace(/[^\w.\-() ]/g, "_").trim();
-  return base || "upload.txt";
-}
-
 function writeStatus(jobId: string, patch: Record<string, unknown>) {
   const { status } = jobPaths(jobId);
   let cur: Record<string, unknown> = {};
@@ -82,7 +77,8 @@ function attempt(
       /* ignore */
     }
     if (code === 0) {
-      if (step === "builddb") {
+      // build-db rewrites views; ingest may rebuild them too.
+      if (step === "build-db" || step === "builddb" || step === "ingest") {
         bustCache();
         bustViewCache();
         append("\nQuery cache busted - fresh reads from here on.\n");
@@ -121,33 +117,4 @@ export function readJob(jobId: string): { status: Record<string, unknown>; tail:
     /* no output yet */
   }
   return { status: st, tail: content.slice(-6000) };
-}
-
-export function listDataFiles(): { benpos: { name: string; mb: number }[]; ca: string[] } {
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(DATA_DIR);
-  } catch {
-    /* no data dir yet */
-  }
-  const benpos = names
-    .filter((n) => n.toLowerCase().endsWith(".txt"))
-    .map((n) => {
-      let mb = 0;
-      try {
-        mb = fs.statSync(path.join(DATA_DIR, n)).size / 1048576;
-      } catch {
-        /* gone */
-      }
-      return { name: n, mb: Math.round(mb * 10) / 10 };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const here = names.filter((n) => n.toLowerCase().endsWith(".csv"));
-  let docs: string[] = [];
-  try {
-    docs = fs.readdirSync(path.join(PROJECT_ROOT, "docs")).filter((n) => n.toLowerCase().endsWith(".csv"));
-  } catch {
-    /* no docs dir */
-  }
-  return { benpos, ca: [...here.map((n) => `data/${n}`), ...docs.map((n) => `docs/${n}`)] };
 }

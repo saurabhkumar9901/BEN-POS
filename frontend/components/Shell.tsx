@@ -2,6 +2,7 @@ import Link from "next/link";
 import { LogOut, ShieldCheck } from "lucide-react";
 import { Suspense } from "react";
 import { cookies } from "next/headers";
+import { connection } from "next/server";
 import { SideNav } from "@/components/SideNav";
 import { logout } from "@/app/actions/auth";
 import { AUTH_COOKIE_NAME, verifySessionValue } from "@/lib/auth";
@@ -11,8 +12,14 @@ import { AUTH_COOKIE_NAME, verifySessionValue } from "@/lib/auth";
  * inside a <Suspense> boundary (see RootLayout) — with `cacheComponents`
  * enabled, `cookies()` outside Suspense breaks static prerendering
  * (notably the `/_not-found` route) and fails `next build`.
+ *
+ * `connection()` comes first because verification compares the token's
+ * expiry against the current time: without it the shell is also evaluated
+ * during prerendering, and Next.js rejects `Date.now()` there
+ * ("unstable value while prerendering").
  */
 export async function Shell({ children }: { children: React.ReactNode }) {
+  await connection();
   const cookieStore = await cookies();
   const isAuthed = verifySessionValue(cookieStore.get(AUTH_COOKIE_NAME)?.value);
 

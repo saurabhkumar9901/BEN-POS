@@ -1,13 +1,15 @@
-"""CLI: single entrypoint, three subcommands.
+"""CLI: single entrypoint, four subcommands.
 
   python -m benpos --input data --output processed        # process (default, backward compat)
   python -m benpos process --input data --output processed [--company-map m.csv --emit both --force]
+  python -m benpos ingest --input data --output processed  # process, then build-db when new
   python -m benpos build-db --output processed           # (re)build benpos.duckdb + company_stats
   python -m benpos stats --output processed --isin INE... [--date 2026-07-17 --top 10]
 """
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from .db import build_db, company_snapshot
 from .pipeline import process_all
@@ -33,6 +35,44 @@ def cmd_process(args: argparse.Namespace) -> None:
     print(f"manifest rows: {len(manifest)}")
     if len(manifest):
         print(manifest[["source_file", "isin", "benpos_date", "depository", "rows"]].to_string(index=False))
+
+
+def _manifest_rows(manifest_path: str | Path) -> int:
+    try:
+        with Path(manifest_path).open(newline="", encoding="utf-8") as f:
+            return max(0, sum(1 for _ in f) - 1)  # header excluded
+    except OSError:
+        return 0
+
+
+def _newest_ca(ca_dir: str) -> str | None:
+    d = Path(ca_dir)
+    if not d.is_dir():
+        return None
+    found = [p for p in d.glob("*.csv") if p.is_file()]
+    return str(max(found, key=lambda p: p.stat().st_mtime)) if found else None
+
+
+def cmd_ingest(args: argparse.Namespace) -> None:
+    """process -> build-db, but skip the rebuild when no file was added."""
+    manifest_path = Path(args.output) / "_manifest.csv"
+    before = _manifest_rows(manifest_path)
+    manifest = process_all(
+        args.input, args.output, company_map=args.company_map,
+        chunksize=args.chunksize, pattern=args.pattern,
+        emit=args.emit, force=args.force,
+    )
+    added = len(manifest) - before
+    print(f"ingest: {added} new manifest row(s) ({before} -> {len(manifest)})")
+    if added <= 0 and not args.force:
+        print("ingest: nothing new, skipping build-db")
+        return
+    ca_path = args.ca or _newest_ca(args.ca_dir)
+    if ca_path:
+        print(f"ingest: corporate actions <- {ca_path}")
+    path = build_db(args.output, ca_path=ca_path, company_map=args.company_map,
+                    wait=args.wait, motherduck=args.motherduck)
+    print(f"ingest: built {path}")
 
 
 def cmd_build_db(args: argparse.Namespace) -> None:
@@ -66,6 +106,17 @@ def build_parser() -> argparse.ArgumentParser:
     pp = sub.add_parser("process", help="parse .txt files into partitioned Parquet")
     _add_process_args(pp)
     pp.set_defaults(func=cmd_process)
+    pi = sub.add_parser("ingest", help="process, then rebuild the db when files were added")
+    _add_process_args(pi)
+    pi.add_argument("--ca", default=None,
+                    help="corporate-action CSV (default: newest in --ca-dir)")
+    pi.add_argument("--ca-dir", default="data/ca",
+                    help="folder scanned for the newest corporate-action CSV")
+    pi.add_argument("--wait", type=int, default=120,
+                    help="seconds to keep retrying the writer lock")
+    pi.add_argument("--motherduck", nargs="?", const="benpos", default=None,
+                    help="dual-write query tables to MotherDuck db (needs MOTHERDUCK_TOKEN)")
+    pi.set_defaults(func=cmd_ingest)
     pb = sub.add_parser("build-db", help="build benpos.duckdb views + company_stats")
     pb.add_argument("--output", required=True, help="Processed root (holds Parquet + .duckdb)")
     pb.add_argument("--ca", default=None, help="BSE-style corporate-action CSV")

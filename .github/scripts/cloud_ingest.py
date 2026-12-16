@@ -1,26 +1,28 @@
-"""Cloud ingest driver: Supabase staging -> pipeline -> MotherDuck.
+"""S3 replay driver: archive prefix -> pipeline -> optional MotherDuck.
 
-Runs on GitHub Actions (or anywhere with Python + env). Staging is
-transient: keys are deleted from the bucket after a successful sync,
-because free-tier storage caps (1 GB) fit one weekly drop, not history.
+Downloads every object under the archive prefix into a scratch tree that
+mirrors ``data/`` (so ``raw-data/ca/x.csv`` lands in ``data/ca/x.csv``), runs a
+full parse, rebuilds the DuckDB store and, when a MotherDuck token is present,
+dual-writes the query tables. This is the disaster-recovery path: the bucket is
+the permanent archive of record, so nothing is ever deleted here.
 
 Env:
-  BENPOS_KEYS   newline-separated Supabase object keys of BENPOS .txt drops
-  CA_KEY        Supabase object key of the CA .csv (optional)
-  S3_ENDPOINT_URL / S3_KEY_ID / S3_SECRET / S3_REGION / S3_BUCKET
-  COMPANY_MAP   path to company_map.csv (default: company_map.csv)
-  MOTHERDUCK_TOKEN / MD_DATABASE (default: benpos)
-  WORK_ROOT     scratch dir (default: work)
+  S3_BUCKET        bucket holding the archive (required)
+  S3_PREFIX        archive prefix (default: raw-data/)
+  S3_REGION        region (default: the AWS/boto3 config chain)
+  S3_ENDPOINT_URL  optional, for S3-compatible endpoints
+  AWS_*            standard credential chain (S3_KEY_ID / S3_SECRET also honoured)
+  COMPANY_MAP      path to company_map.csv (default: company_map.csv)
+  MOTHERDUCK_TOKEN / MD_DATABASE   sync only when the token is set
+  WORK_ROOT        empty scratch dir (default: work)
 """
 from __future__ import annotations
 
-import gzip
 import logging
 import os
-import shutil
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-5s %(message)s",
                     datefmt="%H:%M:%S")
@@ -32,73 +34,120 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
 def s3_client():
     import boto3
 
-    return boto3.client(
-        "s3",
-        endpoint_url=os.environ["S3_ENDPOINT_URL"],
-        aws_access_key_id=os.environ["S3_KEY_ID"],
-        aws_secret_access_key=os.environ["S3_SECRET"],
-        region_name=os.environ.get("S3_REGION", "us-east-1"),
-    )
+    kwargs = {}
+    endpoint = os.environ.get("S3_ENDPOINT_URL", "").strip()
+    if endpoint:
+        kwargs["endpoint_url"] = endpoint
+    key_id = os.environ.get("S3_KEY_ID", "").strip()
+    secret = os.environ.get("S3_SECRET", "").strip()
+    if key_id and secret:
+        kwargs["aws_access_key_id"] = key_id
+        kwargs["aws_secret_access_key"] = secret
+    region = os.environ.get("S3_REGION", "").strip()
+    if region:
+        kwargs["region_name"] = region
+    return boto3.client("s3", **kwargs)
+
+
+def list_prefix(client, bucket: str, prefix: str) -> list[dict]:
+    objects: list[dict] = []
+    for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+        objects.extend(page.get("Contents", []))
+    # Folder placeholders are zero-byte keys ending in "/" - never real drops.
+    return [o for o in objects if not o["Key"].endswith("/")]
+
+
+def safe_rel(key: str, prefix: str) -> str | None:
+    """Key -> path relative to the prefix, or None if it could escape work/."""
+    rel = key[len(prefix):] if key.startswith(prefix) else key
+    parts = PurePosixPath(rel.lstrip("/")).parts
+    if not parts or any(p in ("..", ".", "") for p in parts):
+        return None
+    return "/".join(parts)
 
 
 def main() -> int:
     from benpos.db import build_db
     from benpos.pipeline import process_all
-    from benpos.sync import sync_motherduck
 
-    bucket = os.environ["S3_BUCKET"]
-    keys = [k.strip() for k in os.environ.get("BENPOS_KEYS", "").splitlines() if k.strip()]
-    ca_key = os.environ.get("CA_KEY", "").strip() or None
-    if not keys:
-        log.error("BENPOS_KEYS is empty")
+    bucket = os.environ.get("S3_BUCKET", "").strip()
+    if not bucket:
+        log.error("S3_BUCKET is required")
         return 2
+    prefix = (os.environ.get("S3_PREFIX", "raw-data/").strip() or "raw-data/").lstrip("/")
+    if not prefix.endswith("/"):
+        prefix += "/"
+
     work = Path(os.environ.get("WORK_ROOT", "work"))
     data, out = work / "data", work / "processed"
+    if data.exists() and any(data.iterdir()):
+        # Replay is a full rebuild; mixing runs would leave stale partitions.
+        log.error("WORK_ROOT=%s already holds drops - replay needs an empty tree "
+                  "(delete it or point WORK_ROOT somewhere else)", work)
+        return 2
     data.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
 
     client = s3_client()
     t0 = time.perf_counter()
+    objects = list_prefix(client, bucket, prefix)
+    log.info("found %d object(s) under s3://%s/%s", len(objects), bucket, prefix)
 
-    def fetch(key: str, dest: Path) -> Path:
-        log.info("downloading s3://%s/%s -> %s", bucket, key, dest)
-        client.download_file(bucket, key, str(dest))
-        if dest.suffix == ".gz":
-            # Browser gzips uploads (Supabase free caps objects at 50 MB).
-            out = dest.with_suffix("")
-            with gzip.open(dest, "rb") as f_in, open(out, "wb") as f_out:
-                shutil.copyfileobj(f_in, f_out)
-            dest.unlink()
-            return out
-        return dest
+    benpos: list[tuple[str, dict]] = []
+    ca: list[tuple[str, dict]] = []
+    for obj in objects:
+        rel = safe_rel(obj["Key"], prefix)
+        if rel is None:
+            log.warning("skipping unsafe key %r", obj["Key"])
+            continue
+        (ca if rel.lower().startswith("ca/") else benpos).append((rel, obj))
 
-    def plain_name(key: str) -> str:
-        name = Path(key).name
-        return name[:-3] if name.endswith(".gz") else name
+    if not benpos:
+        log.error("no BENPOS drops under s3://%s/%s", bucket, prefix)
+        return 2
 
-    for k in keys:
-        fetch(k, data / plain_name(k))
+    moved = 0
+    for rel, obj in benpos:
+        dest = data / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        log.info("downloading %s (%.1f MB)", rel, obj["Size"] / 1048576)
+        client.download_file(bucket, obj["Key"], str(dest))
+        moved += obj["Size"]
+
     ca_path = None
-    if ca_key:
-        ca_path = fetch(ca_key, work / plain_name(ca_key))
+    if ca:
+        rel, obj = max(ca, key=lambda pair: pair[1]["LastModified"])
+        dest = data / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        log.info("downloading corporate actions %s", rel)
+        client.download_file(bucket, obj["Key"], str(dest))
+        ca_path = str(dest)
+    else:
+        log.info("no corporate-action CSV under %sca/", prefix)
+
+    log.info("downloaded %d drop(s), %.1f MB in %.1fs",
+             len(benpos), moved / 1048576, time.perf_counter() - t0)
 
     cmap = os.environ.get("COMPANY_MAP", "company_map.csv")
-    log.info("processing %d files", len(keys))
+    log.info("processing %d file(s)", len(benpos))
     manifest = process_all(str(data), str(out), company_map=cmap, emit="parquet")
-    log.info("parsed %d rows", int(manifest["rows"].astype(int).sum()) if len(manifest) else 0)
+    rows = int(manifest["rows"].astype(int).sum()) if len(manifest) else 0
+    log.info("parsed %d row(s) from %d manifest row(s)", rows, len(manifest))
 
     log.info("building db")
-    build_db(str(out), ca_path=str(ca_path) if ca_path else None, company_map=cmap)
+    build_db(str(out), ca_path=ca_path, company_map=cmap)
 
-    md_db = os.environ.get("MD_DATABASE", "benpos")
-    log.info("syncing to MotherDuck db=%s", md_db)
-    counts = sync_motherduck(str(out), database=md_db)
-    log.info("synced: %s", {k: v for k, v in counts.items() if not str(v).startswith("skipped")})
+    if not os.environ.get("MOTHERDUCK_TOKEN", "").strip():
+        log.info("MOTHERDUCK_TOKEN unset - skipping MotherDuck sync")
+    else:
+        from benpos.sync import sync_motherduck
 
-    # Staging discipline: free-tier buckets fit one drop, not history.
-    doomed = keys + ([ca_key] if ca_key else [])
-    log.info("deleting %d staged keys", len(doomed))
-    client.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": k} for k in doomed]})
-    log.info("done in %.1fs", time.perf_counter() - t0)
+        md_db = os.environ.get("MD_DATABASE", "benpos")
+        log.info("syncing to MotherDuck db=%s", md_db)
+        counts = sync_motherduck(str(out), database=md_db)
+        log.info("synced: %s", {k: v for k, v in counts.items() if not str(v).startswith("skipped")})
+
+    log.info("done in %.1fs (archive left intact)", time.perf_counter() - t0)
     return 0
 
 

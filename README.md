@@ -6,6 +6,9 @@ BENPOS files into partitioned Parquet. Pandas + Numpy (+ PyArrow for Parquet).
 ## Layout
 
 - `data/` — raw weekly drops (any filenames; depository auto-detected by content)
+- `data/ca/` — corporate-action CSVs (BSE format); `ingest` uses the newest one
+- `scripts/` — S3 uploader (`upload-to-s3.cmd`) for the archive of record
+- `guides/Guide.md` — uploader usage, IAM policy, Task Scheduler, archive layout
 - `src/benpos/` — package: `parsers` (chunked) · `schema` (column maps) · `normalize`
   (types) · `keys` (investor_key) · `validate` (flags + trailer checks) ·
   `privacy` (safe-variant masking) · `db` (DuckDB layer) ·
@@ -37,6 +40,8 @@ python -m benpos process --input data --output processed --company-map company_m
 python -m benpos build-db --output processed
 # if the desk is open in a browser, the writer backs off instead of dying:
 python -m benpos build-db --output processed --wait 120
+# one-shot for the scheduler: parse, then rebuild the db only if a drop was new
+python -m benpos ingest --input data --output processed --company-map company_map.csv
 # with corporate actions (BSE-format CSV; needs security_code in company_map.csv):
 python -m benpos build-db --output processed --ca Corporate_Actions.csv --company-map company_map.csv
 # inspect a company:
@@ -67,11 +72,12 @@ concentration, top holders, quality strip), `/shareholders` (masked-name
 search: full name `TRIVEDI` matches `T…I`), `/shareholders/[key]` (360°
 profile + portfolio), `/leaders` (portfolio-breadth ranking),
 `/holdings` (explorer: company/depository/normalized-state/min-qty filters),
-`/admin` (ingest console: upload BENPOS .txt + CA .csv, run process /
-rebuild DB with live log).
+`/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
+**Ingest now** button with a live log — drops arrive by copying into `data/`,
+not through the browser).
 API: `/api/companies`, `/api/companies/[isin]` (+ `/holders`),
 `/api/shareholders/search?q=`, `/api/shareholders/[key]` (+ `/positions`),
-`/api/leaders`, `/api/holdings`, `/api/admin/*`.
+`/api/leaders`, `/api/holdings`, `/api/ingestion/archive`, `/api/ingestion/ingest`.
 UI reads `holdings_display`
 (real holder names; PAN / account / phone / email suppressed to
 presence-flags and masked suffixes) plus `position_detail`
@@ -84,48 +90,50 @@ full address, pledged/free/bucket split, source file + row). States normalized i
 - **Azure Container Apps (recommended, whole project)**: see `deploy/ACA.md` —
   single image (`Dockerfile`), Azure Files at `/mnt/share`, one replica,
   `deploy/compose.yml` rehearses it locally.
-- **Vercel + MotherDuck (UI only)**:
+- **Vercel + MotherDuck (UI only, optional)**:
 
-`Vercel (UI + API)` → `MotherDuck (hosted DuckDB)` · ingest via
-`GitHub Actions` fed by `Supabase` staging. No PC, no schedule needed
-(cron optional later).
+`Vercel (UI + API)` → `MotherDuck (hosted DuckDB)`. The desk stays the primary
+reader; S3 is the permanent archive of record, never the serving layer.
 
 ```
-browser → Vercel ──reads──▶ md:benpos
-  │ uploads .txt/.csv ──PUT──▶ Supabase ──keys──▶ [Ingest now]
-  │                                                  │ workflow_dispatch
-  │                                                  ▼
-  │                                         Actions worker: Supabase → process →
-  │                                         build-db --motherduck → md:benpos
-  │                                         (+ deletes staged keys: 1 GB discipline)
+desk: data/*.txt + data/ca/*.csv
+        |
+        |  python -m benpos ingest            (manifest skips unchanged md5)
+        v
+   processed/ ------------------------------> Next.js (local, no DATA_SOURCE)
+        |
+        |  scripts\upload-to-s3.cmd           (skips objects that already exist)
+        v
+   s3://benpos-bucket/raw-data/ -------------> /ingestion status page
+        |                                       (read-only key, S3 <-> manifest)
+        |  .github/workflows/ingest.yml (manual replay)
+        v
+   cloud_ingest.py -> process -> build-db -> md:benpos -> Vercel (optional)
 ```
 
-1. **MotherDuck**: create account + database `benpos`, make a token.
-   Dual-write on every local rebuild (tables share the local view names,
-   so frontend SQL is portable):
-   `python -m benpos build-db --output processed --ca <file> --company-map company_map.csv --motherduck`
-   (needs `MOTHERDUCK_TOKEN`; standalone re-sync anytime via
-   `python -m benpos sync-md --output processed`).
-2. **Supabase**: project → Storage → private bucket `benpos-drops` →
-   service_role key + S3 access keys. Wire format is gzipped
-   (`<name>.gz`, ~4× smaller — required: free caps objects at 50 MB);
-   the worker gunzips after download. Staging is transient: the worker
-   deletes keys after a successful sync (1 GB free cap fits one drop).
-3. **GitHub**: repo Settings → Secrets → Actions:
-   `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_BUCKET`,
-   `SUPABASE_S3_ENDPOINT`, `SUPABASE_S3_KEY_ID`, `SUPABASE_S3_SECRET`,
-   `SUPABASE_S3_REGION`, `MOTHERDUCK_TOKEN`, `MD_DATABASE=benpos`.
-   PAT (`repo` + `workflow` scopes) → `GH_TOKEN` for Vercel below.
-4. **Vercel**: import `frontend/`, set `DATA_SOURCE=motherduck`,
-   `MOTHERDUCK_TOKEN`, `MD_DATABASE=benpos`,
-   `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_BUCKET` (uploads),
-   `NEXT_PUBLIC_INGEST_BACKEND=render`, `GH_TOKEN`, `GH_REPO=saurabhkumar9901/BEN-POS`.
-5. Local dev stays offline: unset `DATA_SOURCE` (reads local
-   `processed/`) and `NEXT_PUBLIC_INGEST_BACKEND` (local spawn ingest).
+1. **Desk (primary)**: two independent Task Scheduler jobs, both idempotent —
+   `python -m benpos ingest --input data --output processed --company-map
+   company_map.csv` every 15 min (rebuilds the db only when a drop was added)
+   and `scripts\upload-to-s3.cmd` every 15 min. Order does not matter.
+2. **Archive**: `raw-data/` mirrors `data/` (relative paths preserved),
+   `raw-data/ca/` holds the corporate-action CSVs. Nothing is ever deleted from
+   the bucket — that is what makes a replay possible.
+3. **Replay** (`ingest.yml`, manual): downloads the whole prefix into an empty
+   `work/`, reparses everything, rebuilds the DuckDB store and — when a token is
+   configured — publishes to MotherDuck. Actions secrets: `S3_BUCKET`,
+   `S3_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `MOTHERDUCK_TOKEN`,
+   `MD_DATABASE=benpos`.
+4. **Frontend**: local by default (no `DATA_SOURCE`). `/ingestion` needs
+   `S3_BUCKET`, `S3_PREFIX=raw-data/`, `S3_READ_KEY_ID`, `S3_READ_SECRET`,
+   `S3_REGION` in `frontend/.env.local` — a **read-only** key, separate from the
+   uploader's write key. Missing key = "archive unavailable" banner, ingest
+   still works.
+5. **Vercel (optional)**: `DATA_SOURCE=motherduck`, `MOTHERDUCK_TOKEN`,
+   `MD_DATABASE=benpos`.
 
-Secrets map: `MOTHERDUCK_TOKEN` (Vercel server + laptop + Actions),
-`MD_DATABASE` (all three), Supabase keys (Vercel server + Actions),
-`GH_TOKEN`/`GH_REPO` (Vercel server only).
+Secrets map: `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (uploader + Actions,
+write), the read-only pair (frontend server only), `MOTHERDUCK_TOKEN` (Vercel
+server + laptop + Actions), `MD_DATABASE` (all three).
 
 ## Design decisions (grilled)
 
