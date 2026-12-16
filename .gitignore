@@ -38,3 +38,4 @@ admintest.py
 locktest.py
 holdlock.py
 findkey.py
+*.csv
