@@ -127,7 +127,10 @@ desk: data/*.txt + data/ca/*.csv
    `S3_BUCKET`, `S3_PREFIX=raw-data/`, `S3_READ_KEY_ID`, `S3_READ_SECRET`,
    `S3_REGION` in `frontend/.env.local` — a **read-only** key, separate from the
    uploader's write key. Missing key = "archive unavailable" banner, ingest
-   still works.
+   still works. The position page's **GATED** card (account / PAN / phone /
+   email) unlocks with `PII_PASSWORD` (optional; falls back to `AUTH_PASSWORD`)
+   through `POST /api/privacy/reveal`; attempts are appended to
+   `processed/_pii_reveal.log`.
 5. **Vercel (optional)**: `DATA_SOURCE=motherduck`, `MOTHERDUCK_TOKEN`,
    `MD_DATABASE=benpos`.
 

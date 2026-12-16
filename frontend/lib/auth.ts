@@ -34,6 +34,16 @@ export function verifyCredentials(username: string, password: string): boolean {
   return safeEqual(username, getUsername()) && safeEqual(password, getPassword());
 }
 
+/** Password that unlocks masked PII (account / PAN / contact) on the desk. */
+function getPiiPassword(): string {
+  return process.env.PII_PASSWORD ?? getPassword();
+}
+
+/** Constant-time check for the PII reveal prompt. Separate env, falls back to the login password. */
+export function verifyPiiPassword(input: string): boolean {
+  return safeEqual(input, getPiiPassword());
+}
+
 /** Build a signed session cookie value: base64("Admin|<expiresAtMs>|<sig>"). */
 export function createSessionValue(): { value: string; expires: Date } {
   const expiresAt = Date.now() + SESSION_DURATION_MS;

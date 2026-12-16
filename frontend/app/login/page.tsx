@@ -48,7 +48,7 @@ export default function LoginPage() {
                 Authorized research
               </strong>
               <span className="font-mono text-[9px] text-[#8f9288]">
-                Names visible · PAN / account / phone / email suppressed
+                Names visible · PAN / account / contact password-gated
               </span>
             </div>
           </div>

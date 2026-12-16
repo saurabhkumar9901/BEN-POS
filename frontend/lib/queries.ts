@@ -395,6 +395,34 @@ export async function positionDetail(
   );
 }
 
+/** Full unmasked identifiers for one position — only called behind the PII password gate. */
+export type PositionPii = {
+  source_file: string;
+  source_row: number;
+  account_no: string | null;
+  pan: string | null;
+  phone: string | null;
+  email: string | null;
+};
+
+export async function positionPii(
+  key: string,
+  isin: string,
+  date?: string
+): Promise<PositionPii[]> {
+  const w =
+    `investor_key = '${esc(key)}' AND isin = '${esc(isin)}'` +
+    (date ? ` AND benpos_date = DATE '${esc(date)}'` : "");
+  return query<PositionPii>(
+    `SELECT source_file, source_row, ` +
+      `NULLIF(account_id, '') AS account_no, ` +
+      `NULLIF(pan1, '') AS pan, ` +
+      `NULLIF(mobile, '') AS phone, ` +
+      `NULLIF(email, '') AS email ` +
+      `FROM holdings WHERE ${w} ORDER BY total_qty DESC NULLS LAST`
+  );
+}
+
 export async function distinctStates(): Promise<{ state: string; n: number }[]> {
   // Two-level: group cheap raw codes first, then evaluate the giant norm CASE
   // only over the ~100 distinct codes. GROUP BY directly on the 350-WHEN

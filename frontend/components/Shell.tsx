@@ -74,7 +74,7 @@ export async function Shell({ children }: { children: React.ReactNode }) {
           <div className="grid gap-1">
             <strong className="text-[11px] text-white">Authorized research</strong>
             <span className="font-mono text-[9px] text-[#8f9288]">
-              Names visible · PAN / account / phone / email suppressed
+              Names visible · PAN / account / contact password-gated
             </span>
           </div>
         </div>

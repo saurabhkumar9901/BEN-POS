@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { Lock, Mail, Phone } from "lucide-react";
+import { Mail, Phone } from "lucide-react";
 import { fmtInt } from "@/lib/format";
 import { companyStats, positionDetail, shareholderProfile, type PositionRow } from "@/lib/queries";
 import { Badge } from "@/components/ui/badge";
+import { PiiReveal } from "@/components/PiiReveal";
 
 type SP = { [k: string]: string | string[] | undefined };
 
@@ -30,7 +31,19 @@ function stateCells(p: PositionRow) {
   ];
 }
 
-function PositionPanel({ p, company }: { p: PositionRow; company: string }) {
+function PositionPanel({
+  p,
+  company,
+  investorKey,
+  isin,
+  date,
+}: {
+  p: PositionRow;
+  company: string;
+  investorKey: string;
+  isin: string;
+  date?: string;
+}) {
   const cells = stateCells(p);
   return (
     <article className="border border-ink bg-panel">
@@ -139,23 +152,15 @@ function PositionPanel({ p, company }: { p: PositionRow; company: string }) {
         </div>
       </div>
 
-      <div className="mx-[19px] mb-[19px] border border-ink bg-[#e7e3d8] p-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <span className="font-mono text-[8px] tracking-[0.12em] text-muted">
-              RESTRICTED
-            </span>
-            <strong className="block text-[12px]">Account, PAN and contact</strong>
-          </div>
-          <span className="flex items-center gap-1 border border-ink bg-panel px-2 py-1 font-mono text-[9px] font-extrabold">
-            <Lock size={12} /> GATED
-          </span>
-        </div>
-        <p className="mt-1 font-mono text-[8px]/[1.4] text-muted">
-          Full values suppressed in this UI — account ••••{p.account_suffix ?? "····"}, PAN{" "}
-          {p.pan_reported ? "reported" : "not reported"}.
-        </p>
-      </div>
+      <PiiReveal
+        investorKey={investorKey}
+        isin={isin}
+        date={date}
+        sourceFile={p.source_file}
+        sourceRow={Number(p.source_row)}
+        accountSuffix={p.account_suffix}
+        panReported={p.pan_reported}
+      />
     </article>
   );
 }
@@ -216,7 +221,14 @@ async function PositionContent({
         <Badge>SAFE VIEW</Badge>
       </div>
       {rows.map((p, i) => (
-        <PositionPanel key={`${p.source_file}-${p.source_row}-${i}`} p={p} company={cname ?? isin} />
+        <PositionPanel
+          key={`${p.source_file}-${p.source_row}-${i}`}
+          p={p}
+          company={cname ?? isin}
+          investorKey={key}
+          isin={isin}
+          date={date}
+        />
       ))}
     </div>
   );
