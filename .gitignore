@@ -41,3 +41,7 @@ findkey.py
 *.csv
 # Added by code-review-graph
 .code-review-graph/
+*.pem 
+
+# BenPOS S3 uploader build output
+*.png

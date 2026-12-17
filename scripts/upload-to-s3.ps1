@@ -9,7 +9,10 @@ param(
     [string]$Bucket,
 
     [AllowEmptyString()]
-    [string]$Prefix = ''
+    [string]$Prefix = '',
+
+    [AllowEmptyString()]
+    [string]$ProgressFile = ''
 )
 
 Set-StrictMode -Version 2.0
@@ -18,6 +21,8 @@ $ErrorActionPreference = 'Stop'
 $MaxObjectBytes = 5GB
 $script:AwsPath = $null
 $script:OutputRedirected = $false
+$script:ProgressFile = if ([string]::IsNullOrWhiteSpace($ProgressFile)) { $null } else { $ProgressFile }
+$script:ProgressEncoding = New-Object System.Text.UTF8Encoding($false)
 
 # Files at or above this size upload as S3 multipart uploads so the console can
 # report byte-level progress. S3 requires every part except the last to be at
@@ -29,6 +34,22 @@ function Write-ErrorLine {
     param([Parameter(Mandatory = $true)][string]$Message)
 
     [Console]::Error.WriteLine($Message)
+}
+
+function Write-ProgressEvent {
+    param([Parameter(Mandatory = $true)][System.Collections.IDictionary]$Event)
+
+    if ([string]::IsNullOrWhiteSpace($script:ProgressFile)) {
+        return
+    }
+
+    try {
+        $json = $Event | ConvertTo-Json -Compress -Depth 4
+        [System.IO.File]::AppendAllText($script:ProgressFile, $json + [Environment]::NewLine, $script:ProgressEncoding)
+    }
+    catch {
+        # Progress reporting is best effort and must never fail an upload.
+    }
 }
 
 function Format-FileSize {
@@ -114,6 +135,14 @@ function Write-TransferLine {
 function Update-TransferLine {
     param([Parameter(Mandatory = $true)]$State)
 
+    Write-ProgressEvent -Event @{
+        type  = 'progress'
+        key   = $State.Key
+        sent  = $State.Sent
+        total = $State.Total
+        mode  = $State.Mode
+    }
+
     $State.Tick++
     $elapsed = ([DateTime]::UtcNow - $State.Start).TotalSeconds
     $spinner = @('|', '/', '-', '\')[$State.Tick % 4]
@@ -191,6 +220,15 @@ function Write-BatchProgress {
     $bar = (-join ('#' * $filled)) + (-join ('-' * ($width - $filled)))
     Write-Host ("  [{0}] {1,3}%  {2}/{3} files  uploaded={4} skipped={5} failed={6}" -f `
         $bar, $percent, $Completed, $Total, $Uploaded, $Skipped, $Failed) -ForegroundColor DarkGray
+
+    Write-ProgressEvent -Event @{
+        type      = 'batch'
+        completed = $Completed
+        total     = $Total
+        uploaded  = $Uploaded
+        skipped   = $Skipped
+        failed    = $Failed
+    }
 }
 
 function Invoke-Aws {
@@ -696,6 +734,14 @@ function Invoke-Upload {
     Write-Host "Files found: $($files.Count) ($(Format-FileSize -Bytes $totalBytes))"
     Write-Host ''
 
+    Write-ProgressEvent -Event @{
+        type        = 'scan'
+        source      = $sourceRoot
+        destination = $destination
+        totalFiles  = $files.Count
+        totalBytes  = $totalBytes
+    }
+
     $uploadedCount = 0
     $skippedCount = 0
     $failedCount = 0
@@ -714,6 +760,15 @@ function Invoke-Upload {
         if ($existingKeys.Contains($key)) {
             $skippedCount++
             Write-Host "SKIP   $key"
+            Write-ProgressEvent -Event @{
+                type       = 'file'
+                status     = 'skipped'
+                key        = $key
+                fileNumber = $fileNumber
+                totalFiles = $files.Count
+                size       = $file.Length
+                message    = 'The object already exists in the bucket.'
+            }
             Write-BatchProgress -Completed $fileNumber -Total $files.Count `
                 -Uploaded $uploadedCount -Skipped $skippedCount -Failed $failedCount
             continue
@@ -722,6 +777,15 @@ function Invoke-Upload {
         if ($file.Length -gt $MaxObjectBytes) {
             $failedCount++
             Write-Host "FAIL   $key (larger than 5 GB)"
+            Write-ProgressEvent -Event @{
+                type       = 'file'
+                status     = 'failed'
+                key        = $key
+                fileNumber = $fileNumber
+                totalFiles = $files.Count
+                size       = $file.Length
+                message    = 'The file is larger than 5 GB.'
+            }
             Write-BatchProgress -Completed $fileNumber -Total $files.Count `
                 -Uploaded $uploadedCount -Skipped $skippedCount -Failed $failedCount
             continue
@@ -730,6 +794,14 @@ function Invoke-Upload {
         $fileSize = Format-FileSize -Bytes $file.Length
         Write-Host ("UPLOADING [{0}/{1}] {2} ({3})" -f `
             $fileNumber, $files.Count, $key, $fileSize) -ForegroundColor Cyan
+        Write-ProgressEvent -Event @{
+            type       = 'file'
+            status     = 'uploading'
+            key        = $key
+            fileNumber = $fileNumber
+            totalFiles = $files.Count
+            size       = $file.Length
+        }
 
         $timer = [System.Diagnostics.Stopwatch]::StartNew()
         try {
@@ -755,14 +827,41 @@ function Invoke-Upload {
                     $fileNumber, $files.Count, $key, $fileSize,
                     (Format-Duration -Seconds ([int][Math]::Ceiling($elapsedSeconds))),
                     $speedText) -ForegroundColor Green
+                Write-ProgressEvent -Event @{
+                    type       = 'file'
+                    status     = 'uploaded'
+                    key        = $key
+                    fileNumber = $fileNumber
+                    totalFiles = $files.Count
+                    size       = $file.Length
+                    message    = ''
+                }
             }
             'skipped' {
                 $skippedCount++
                 Write-Host "SKIP   $key ($($result.Message))" -ForegroundColor DarkYellow
+                Write-ProgressEvent -Event @{
+                    type       = 'file'
+                    status     = 'skipped'
+                    key        = $key
+                    fileNumber = $fileNumber
+                    totalFiles = $files.Count
+                    size       = $file.Length
+                    message    = [string]$result.Message
+                }
             }
             default {
                 $failedCount++
                 Write-Host "FAIL   $key ($($result.Message))" -ForegroundColor Red
+                Write-ProgressEvent -Event @{
+                    type       = 'file'
+                    status     = 'failed'
+                    key        = $key
+                    fileNumber = $fileNumber
+                    totalFiles = $files.Count
+                    size       = $file.Length
+                    message    = [string]$result.Message
+                }
             }
         }
 
@@ -773,11 +872,16 @@ function Invoke-Upload {
     Write-Host ''
     Write-Host "Summary: uploaded=$uploadedCount, skipped=$skippedCount, failed=$failedCount"
 
-    if ($failedCount -gt 0) {
-        return 1
+    $exitCode = if ($failedCount -gt 0) { 1 } else { 0 }
+    Write-ProgressEvent -Event @{
+        type     = 'done'
+        uploaded = $uploadedCount
+        skipped  = $skippedCount
+        failed   = $failedCount
+        exitCode = $exitCode
     }
 
-    return 0
+    return $exitCode
 }
 
 $exitCode = 0
