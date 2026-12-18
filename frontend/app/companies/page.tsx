@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { fmtInt, fmtPct } from "@/lib/format";
-import { listCompanies } from "@/lib/queries";
+import { COMPANY_BEHAVIOURS, listCompanies } from "@/lib/queries";
 import { DataTable, PageLink, SectionHeading } from "@/components/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,13 @@ const SORTS = [
   ["qty", "Total qty"],
   ["top10", "Top-10 %"],
   ["name", "Name"],
+] as const;
+
+const BEHAVIOURS = [
+  ["growth", "Growth"],
+  ["accumulation", "Accumulation"],
+  ["churn", "Churn"],
+  ["stability", "Stability"],
 ] as const;
 
 function SortLink({
@@ -65,9 +72,20 @@ async function CompaniesContent({
   const sort = get("sort") ?? "holders";
   const dir = get("dir") ?? "desc";
   const page = Math.max(1, Number(get("page") ?? "1") || 1);
+  const rawBehaviour = sp.behaviour;
+  const allowedBehaviour = new Set<string>(COMPANY_BEHAVIOURS);
+  const selectedBehaviour = Array.from(
+    new Set(
+      (Array.isArray(rawBehaviour) ? rawBehaviour : rawBehaviour ? [rawBehaviour] : [])
+        .flatMap((v) => v.split(","))
+        .map((v) => v.trim().toLowerCase())
+        .filter((v) => allowedBehaviour.has(v))
+    )
+  );
 
   const { rows, total } = await listCompanies({
     q: q || undefined,
+    behaviour: selectedBehaviour.length ? selectedBehaviour : undefined,
     sort,
     dir,
     page,
@@ -79,11 +97,30 @@ async function CompaniesContent({
   if (q) base.set("q", q);
   base.set("sort", sort);
   base.set("dir", dir);
+  if (selectedBehaviour.length) base.set("behaviour", selectedBehaviour.join(","));
   const pageHref = (p: number) => {
     const pp = new URLSearchParams(base);
     pp.set("page", String(p));
     return `/companies?${pp}`;
   };
+  const behaviourHref = (value: string) => {
+    const next = selectedBehaviour.includes(value)
+      ? selectedBehaviour.filter((v) => v !== value)
+      : [...selectedBehaviour, value];
+    const p = new URLSearchParams();
+    if (q) p.set("q", q);
+    p.set("sort", sort);
+    p.set("dir", dir);
+    if (next.length) p.set("behaviour", next.join(","));
+    return `/companies?${p}`;
+  };
+  const clearBehaviourHref = (() => {
+    const p = new URLSearchParams();
+    if (q) p.set("q", q);
+    p.set("sort", sort);
+    p.set("dir", dir);
+    return `/companies?${p}`;
+  })();
 
   return (
     <div className="pt-6">
@@ -99,8 +136,40 @@ async function CompaniesContent({
       />
       <form action="/companies" method="get" className="mb-4 flex max-w-xl gap-2">
         <Input name="q" defaultValue={q} placeholder="Search name or ISIN…" />
+        <input type="hidden" name="sort" value={sort} />
+        <input type="hidden" name="dir" value={dir} />
+        {selectedBehaviour.length > 0 && (
+          <input type="hidden" name="behaviour" value={selectedBehaviour.join(",")} />
+        )}
         <Button type="submit">Filter</Button>
       </form>
+      <div className="mb-2 flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted">
+        <span>BEHAVIOUR:</span>
+        {BEHAVIOURS.map(([k, label]) => {
+          const active = selectedBehaviour.includes(k);
+          return (
+            <Link
+              key={k}
+              href={behaviourHref(k)}
+              className={
+                active
+                  ? "border border-ink bg-lime px-[9px] py-[6px] font-bold text-ink"
+                  : "border border-ink bg-panel px-[9px] py-[6px] hover:bg-[#eeeadf] hover:text-ink"
+              }
+            >
+              {label}
+            </Link>
+          );
+        })}
+        {selectedBehaviour.length > 0 && (
+          <Link
+            href={clearBehaviourHref}
+            className="border border-ink bg-orange px-[9px] py-[6px] font-bold text-ink hover:bg-pink"
+          >
+            CLEAR
+          </Link>
+        )}
+      </div>
       <div className="mb-2 font-mono text-[10px] text-muted">
         SORT:{" "}
         {SORTS.map(([k, label]) => (
@@ -109,13 +178,22 @@ async function CompaniesContent({
           </span>
         ))}
       </div>
-      <DataTable head={["Company", "ISIN", "Holders", "Total qty", "CDSL %", "Top-10 %"]}>
+      <DataTable head={["Company", "ISIN", "Behaviour", "Holders", "Total qty", "CDSL %", "Top-10 %"]}>
         {rows.map((r) => (
           <tr key={r.isin} className="transition-colors hover:bg-[#eeeadf]">
             <td className="px-3 py-[11px]">
               <PageLink href={`/companies/${r.isin}`}>{r.company_name ?? r.isin}</PageLink>
             </td>
             <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{r.isin}</td>
+            <td className="px-3 py-[11px]">
+              {r.behaviour ? (
+                <span className="border border-ink bg-[#eeeadf] px-[7px] py-[2px] font-mono text-[10px] font-bold uppercase">
+                  {r.behaviour}
+                </span>
+              ) : (
+                <span className="font-mono text-[11px] text-muted">—</span>
+              )}
+            </td>
             <td className="px-3 py-[11px] text-right">{fmtInt(r.holder_count)}</td>
             <td className="px-3 py-[11px] text-right">{fmtInt(r.total_qty)}</td>
             <td className="px-3 py-[11px] text-right">
@@ -126,7 +204,7 @@ async function CompaniesContent({
         ))}
         {rows.length === 0 && (
           <tr>
-            <td colSpan={6} className="px-3 py-6 text-center text-muted">
+            <td colSpan={7} className="px-3 py-6 text-center text-muted">
               No companies match.
             </td>
           </tr>

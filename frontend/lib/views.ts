@@ -129,6 +129,18 @@ export function viewStatements(): string[] {
       `CREATE OR REPLACE VIEW company_stats AS SELECT * FROM read_csv('${root}/company_stats.csv', header = true)`
     );
   }
+  if (has("company_behaviour.csv")) {
+    stmts.push(
+      `CREATE OR REPLACE VIEW company_behaviour AS SELECT * FROM read_csv('${root}/company_behaviour.csv', header = true, ` +
+        `columns = {'benpos_date': 'DATE', 'isin': 'VARCHAR', 'behaviour': 'VARCHAR'})`
+    );
+  } else {
+    stmts.push(
+      `CREATE OR REPLACE VIEW company_behaviour AS SELECT ` +
+        `CAST(NULL AS DATE) AS benpos_date, CAST(NULL AS VARCHAR) AS isin, ` +
+        `CAST(NULL AS VARCHAR) AS behaviour WHERE FALSE`
+    );
+  }
   if (has("overview_stats.csv")) {
     stmts.push(
       `CREATE OR REPLACE VIEW overview_stats AS SELECT * FROM read_csv('${root}/overview_stats.csv', header = true)`

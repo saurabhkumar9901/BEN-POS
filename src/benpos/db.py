@@ -39,6 +39,110 @@ CREATE TABLE IF NOT EXISTS company_stats (
 )
 """
 
+BEHAVIOUR_DDL = """
+CREATE TABLE IF NOT EXISTS company_behaviour (
+    benpos_date DATE,
+    isin VARCHAR,
+    behaviour VARCHAR
+)
+"""
+
+
+def behaviour_query(use_ca: bool) -> str:
+    """Classification SQL for company_behaviour.
+
+    Compares each snapshot with the company's preceding observed snapshot
+    using CA-adjusted quantities. Precedence: churn > growth > accumulation
+    > stability; anything else is NULL.
+    """
+    factor_join = (
+        "LEFT JOIN ca_snapshot_factors f "
+        "ON f.isin = h.isin AND f.benpos_date = CAST(h.benpos_date AS DATE) "
+        if use_ca else ""
+    )
+    factor_expr = "COALESCE(f.ca_factor, 1.0)" if use_ca else "1.0"
+    return f"""
+WITH adj AS (
+    SELECT CAST(h.benpos_date AS DATE) AS benpos_date,
+           h.isin,
+           h.investor_key,
+           SUM(h.total_qty * {factor_expr}) AS qty
+    FROM holdings h
+    {factor_join}
+    GROUP BY 1, 2, 3
+),
+snap AS (
+    SELECT benpos_date, isin,
+           COUNT(*) AS holder_count,
+           SUM(qty) AS total_qty
+    FROM adj
+    GROUP BY benpos_date, isin
+),
+prev AS (
+    SELECT benpos_date, isin, holder_count, total_qty,
+           LAG(benpos_date) OVER (PARTITION BY isin ORDER BY benpos_date) AS prev_date,
+           LAG(holder_count) OVER (PARTITION BY isin ORDER BY benpos_date) AS prev_holders,
+           LAG(total_qty) OVER (PARTITION BY isin ORDER BY benpos_date) AS prev_qty
+    FROM snap
+),
+pairs AS (
+    SELECT benpos_date, isin, prev_date
+    FROM prev
+    WHERE prev_date IS NOT NULL
+),
+pair_keys AS (
+    SELECT p.benpos_date AS eval_date, p.isin, p.prev_date, k.investor_key
+    FROM pairs p
+    JOIN adj k
+      ON k.isin = p.isin
+     AND k.benpos_date IN (p.benpos_date, p.prev_date)
+    GROUP BY 1, 2, 3, 4
+),
+flow AS (
+    SELECT pk.eval_date, pk.isin,
+           COUNT(*) FILTER (
+               WHERE cur.investor_key IS NOT NULL AND prv.investor_key IS NULL
+           ) AS entries,
+           COUNT(*) FILTER (
+               WHERE cur.investor_key IS NULL AND prv.investor_key IS NOT NULL
+           ) AS exits
+    FROM pair_keys pk
+    LEFT JOIN adj cur
+      ON cur.isin = pk.isin
+     AND cur.benpos_date = pk.eval_date
+     AND cur.investor_key = pk.investor_key
+    LEFT JOIN adj prv
+      ON prv.isin = pk.isin
+     AND prv.benpos_date = pk.prev_date
+     AND prv.investor_key = pk.investor_key
+    GROUP BY pk.eval_date, pk.isin
+),
+metrics AS (
+    SELECT p.benpos_date, p.isin,
+           (p.holder_count - p.prev_holders) * 100.0
+               / NULLIF(p.prev_holders, 0) AS holder_chg_pct,
+           (p.total_qty - p.prev_qty) * 100.0
+               / NULLIF(p.prev_qty, 0) AS qty_chg_pct,
+           (COALESCE(f.entries, 0) + COALESCE(f.exits, 0)) * 100.0
+               / NULLIF(p.prev_holders, 0) AS churn_pct
+    FROM prev p
+    LEFT JOIN flow f
+      ON f.eval_date = p.benpos_date AND f.isin = p.isin
+    WHERE p.prev_date IS NOT NULL
+)
+SELECT benpos_date, isin,
+       CASE
+           WHEN churn_pct >= 15 THEN 'churn'
+           WHEN holder_chg_pct >= 5 THEN 'growth'
+           WHEN holder_chg_pct >= -2 AND holder_chg_pct <= 5
+                AND qty_chg_pct >= 5 THEN 'accumulation'
+           WHEN ABS(holder_chg_pct) <= 5 AND ABS(qty_chg_pct) <= 5
+                THEN 'stability'
+           ELSE NULL
+       END AS behaviour
+FROM metrics
+"""
+
 # One row per investor-company-date; top-N over summed investor qty.
 STATS_QUERY = """
 WITH inv AS (
@@ -88,6 +192,14 @@ LOCK_DELAY = 10
 def _is_lock_error(err: Exception) -> bool:
     msg = str(err).lower()
     return any(t in msg for t in LOCK_RE)
+
+
+def _exists(con, name: str) -> bool:
+    try:
+        con.execute(f"SELECT 1 FROM {name} LIMIT 0")
+        return True
+    except Exception:
+        return False
 
 
 def connect(out_root: str, *, wait: int = 0):
@@ -253,6 +365,16 @@ def build_db(out_root: str, ca_path: str | None = None,
         # .duckdb file itself, so rebuilds can't collide with browsing).
         con.execute(
             f"COPY (SELECT * FROM company_stats) TO '{abs_root}/company_stats.csv' (HEADER)"
+        )
+        con.execute(BEHAVIOUR_DDL)
+        con.execute("DELETE FROM company_behaviour")
+        con.execute(
+            "INSERT INTO company_behaviour "
+            "SELECT CAST(benpos_date AS DATE), isin, behaviour "
+            f"FROM ({behaviour_query(_exists(con, 'ca_snapshot_factors'))})"
+        )
+        con.execute(
+            f"COPY (SELECT * FROM company_behaviour) TO '{abs_root}/company_behaviour.csv' (HEADER)"
         )
         con.execute(
             "CREATE OR REPLACE TABLE overview_stats AS "

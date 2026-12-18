@@ -5,6 +5,7 @@ export type CompanyRow = {
   benpos_date: string;
   isin: string;
   company_name: string | null;
+  behaviour: string | null;
   holder_count: number;
   clean_holder_count: number;
   total_qty: number;
@@ -37,6 +38,9 @@ export type PortfolioRow = {
   validation_flags: string | null;
 };
 
+export const COMPANY_BEHAVIOURS = ["growth", "accumulation", "churn", "stability"] as const;
+export type CompanyBehaviour = (typeof COMPANY_BEHAVIOURS)[number];
+
 const SORTS: Record<string, string> = {
   holders: "holder_count",
   qty: "total_qty",
@@ -48,6 +52,7 @@ const SORTS: Record<string, string> = {
 export async function listCompanies(opts: {
   q?: string;
   date?: string;
+  behaviour?: string | string[];
   sort?: string;
   dir?: string;
   page?: number;
@@ -57,27 +62,55 @@ export async function listCompanies(opts: {
   const dir = opts.dir === "asc" ? "ASC" : "DESC";
   const page = Math.max(1, opts.page ?? 1);
   const pageSize = Math.min(200, Math.max(1, opts.pageSize ?? 50));
-  const where: string[] = [];
-  if (opts.date) where.push(`benpos_date = DATE '${esc(opts.date)}'`);
+  const allowed = new Set<string>(COMPANY_BEHAVIOURS);
+  const rawBehaviour = Array.isArray(opts.behaviour)
+    ? opts.behaviour
+    : (opts.behaviour ?? "").split(",");
+  const selected = Array.from(
+    new Set(
+      rawBehaviour
+        .flatMap((v) => v.split(","))
+        .map((v) => v.trim().toLowerCase())
+        .filter((v) => allowed.has(v))
+    )
+  );
+  const where: string[] = [
+    opts.date
+      ? `cs.benpos_date = DATE '${esc(opts.date)}'`
+      : `cs.benpos_date = (SELECT MAX(benpos_date) FROM company_stats)`,
+  ];
   if (opts.q) {
     const q = esc(opts.q.trim());
-    where.push(`(company_name ILIKE '%${q}%' OR isin ILIKE '%${q}%')`);
+    where.push(`(cs.company_name ILIKE '%${q}%' OR cs.isin ILIKE '%${q}%')`);
   }
-  const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  if (selected.length) {
+    where.push(`cb.behaviour IN (${selected.map((v) => `'${esc(v)}'`).join(", ")})`);
+  }
+  const w = `WHERE ${where.join(" AND ")}`;
+  const from =
+    `FROM company_stats cs ` +
+    `LEFT JOIN company_behaviour cb ` +
+    `ON cb.isin = cs.isin AND cb.benpos_date = cs.benpos_date `;
   // Single scan: COUNT(*) OVER() counts post-GROUP-BY rows, so the total
   // rides along instead of needing a second full aggregation (~2x faster
   // cold, half the pool pressure). Verified identical output vs COUNT query.
   const rows = await query<CompanyRow & { _total?: unknown }>(
-    `SELECT *, COUNT(*) OVER() AS _total FROM company_stats ${w} ` +
-      `ORDER BY ${sort} ${dir} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`
+    `SELECT cs.*, cb.behaviour, COUNT(*) OVER() AS _total ${from}${w} ` +
+      `ORDER BY cs.${sort} ${dir} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`
   );
   let total = rows.length ? Number(rows[0]._total ?? 0) : 0;
   if (!rows.length && page > 1) {
     total =
-      (await query<{ n: number }>(`SELECT COUNT(*) AS n FROM company_stats ${w}`))[0]?.n ?? 0;
+      (await query<{ n: number }>(`SELECT COUNT(*) AS n ${from}${w}`))[0]?.n ?? 0;
   }
-  for (const r of rows) delete r._total;
-  return { rows, total };
+  return {
+    rows: rows.map((r) => {
+      const row = { ...r };
+      delete row._total;
+      return row as CompanyRow;
+    }),
+    total,
+  };
 }
 
 export async function snapshotDates(): Promise<string[]> {
