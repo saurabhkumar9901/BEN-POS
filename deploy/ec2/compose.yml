@@ -1,0 +1,20 @@
+# Stable named Cloudflare Tunnel (requires a domain on Cloudflare).
+#
+#   docker compose -f docker-compose.yml -f deploy/ec2/compose.yml up -d
+#   docker compose -f docker-compose.yml -f deploy/ec2/compose.yml logs -f cloudflared
+#
+# In Zero Trust -> Networks -> Tunnels, create the tunnel, copy its token into
+# /opt/benpos/.env as CLOUDFLARE_TUNNEL_TOKEN=..., and route a public hostname
+# (e.g. benpos.example.com) to http://desk:3000. No inbound ports are opened.
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      # Read from .env for compose interpolation only; the desk container never
+      # receives this token.
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    depends_on:
+      desk:
+        condition: service_healthy
+    restart: unless-stopped

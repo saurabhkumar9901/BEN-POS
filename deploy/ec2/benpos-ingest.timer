@@ -1,0 +1,13 @@
+[Unit]
+Description=Run BENPOS archive sync + ingest every 15 minutes
+Documentation=file:/opt/benpos/deploy/ec2/README.md
+
+[Timer]
+Unit=benpos-ingest.service
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=30
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

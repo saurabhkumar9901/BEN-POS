@@ -1,0 +1,18 @@
+[Unit]
+Description=BENPOS S3 archive sync + ingest (DuckDB rebuild)
+Documentation=file:/opt/benpos/deploy/ec2/README.md
+Requires=docker.service
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+SupplementaryGroups=docker
+WorkingDirectory=/opt/benpos
+# Initial parse of the full archive can take several minutes; later runs are
+# quick no-ops when S3 and the processed store are already in sync.
+TimeoutStartSec=30min
+# `$$` becomes a literal `$` after systemd expansion, so the shell inside the
+# desk container expands S3_BUCKET/S3_PREFIX/S3_REGION loaded from .env.
+ExecStart=/usr/bin/docker compose -f docker-compose.yml exec -T -w /app desk /bin/sh -c 'aws s3 sync "s3://$${S3_BUCKET:?S3_BUCKET is not set in .env}/$${S3_PREFIX:?S3_PREFIX is not set in .env}" /app/data/ --region "$${S3_REGION:-ap-southeast-2}" && python -m benpos ingest --input data --output processed --company-map company_map.csv --ca-dir data/ca --wait 120'

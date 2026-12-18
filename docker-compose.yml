@@ -18,7 +18,9 @@ services:
     env_file:
       - .env
     ports:
-      - "${BENPOS_PORT:-3000}:3000"
+      # Loopback only by default: put a tunnel or TLS reverse proxy in front.
+      # Override BENPOS_BIND=0.0.0.0 only if you really need LAN access.
+      - "${BENPOS_BIND:-127.0.0.1}:${BENPOS_PORT:-3000}:3000"
     volumes:
       - ./data:/mnt/share/data
       - ./processed:/mnt/share/processed

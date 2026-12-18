@@ -8,6 +8,8 @@ venv/
 # Secrets / local env
 .env
 .env.*
+# Safe, secret-free template for the EC2 deployment
+!deploy/ec2/.env.example
 
 # Raw + derived data (never commit: ~800MB, rebuildable via pipeline)
 data/

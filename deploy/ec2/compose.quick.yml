@@ -1,0 +1,16 @@
+# Ephemeral Cloudflare Quick Tunnel: no domain or Cloudflare account needed.
+#
+#   docker compose -f docker-compose.yml -f deploy/ec2/compose.quick.yml up -d
+#   docker compose -f docker-compose.yml -f deploy/ec2/compose.quick.yml logs cloudflared
+#
+# The URL printed in the logs (https://<words>.trycloudflare.com) changes every
+# time this container is recreated. Switch to deploy/ec2/compose.yml once you
+# have a domain on Cloudflare and want a stable hostname.
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://desk:3000
+    depends_on:
+      desk:
+        condition: service_healthy
+    restart: unless-stopped
