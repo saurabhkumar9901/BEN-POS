@@ -354,25 +354,8 @@ export type PositionRow = {
   free_qty: number | null;
   pledged_qty: number | null;
   nsdl_bucket_sum: number | null;
-  holder1: string | null;
-  jh_name: string | null;
-  dob: string | null;
-  acc_status: string | null;
-  acc_category: string | null;
-  acc_type: string | null;
-  acc_subtype: string | null;
-  occup_code: string | null;
-  bank_name: string | null;
-  bank_branch: string | null;
-  micr: string | null;
-  ifsc: string | null;
   account_suffix: string | null;
-  address_full: string | null;
-  pin: string | null;
   pan_reported: boolean | null;
-  has_email: boolean | null;
-  has_phone: boolean | null;
-  validation_flags: string | null;
   source_file: string;
   source_row: number;
 };
@@ -387,15 +370,12 @@ export async function positionDetail(
     (date ? ` AND benpos_date = DATE '${esc(date)}'` : "");
   return query<PositionRow>(
     `SELECT depository, total_qty, free_qty, pledged_qty, nsdl_bucket_sum, ` +
-      `holder1, jh_name, dob, acc_status, acc_category, acc_type, acc_subtype, occup_code, ` +
-      `bank_name, bank_branch, micr, ifsc, RIGHT(account_no, 4) AS account_suffix, ` +
-      `address_full, pin, pan_reported, has_email, has_phone, ` +
-      `validation_flags, source_file, source_row ` +
+      `RIGHT(account_no, 4) AS account_suffix, pan_reported, source_file, source_row ` +
       `FROM position_detail WHERE ${w} ORDER BY total_qty DESC NULLS LAST`
   );
 }
 
-/** Full unmasked identifiers for one position — only called behind the PII password gate. */
+/** Full unmasked identifiers/profile/bank for one position — only called behind the PII password gate. */
 export type PositionPii = {
   source_file: string;
   source_row: number;
@@ -403,6 +383,20 @@ export type PositionPii = {
   pan: string | null;
   phone: string | null;
   email: string | null;
+  jh_name: string | null;
+  dob: string | null;
+  acc_status: string | null;
+  acc_category: string | null;
+  acc_type: string | null;
+  acc_subtype: string | null;
+  bank_name: string | null;
+  micr: string | null;
+  ifsc: string | null;
+  address_full: string | null;
+  pin: string | null;
+  has_email: boolean | null;
+  has_phone: boolean | null;
+  validation_flags: string | null;
 };
 
 export async function positionPii(
@@ -411,15 +405,20 @@ export async function positionPii(
   date?: string
 ): Promise<PositionPii[]> {
   const w =
-    `investor_key = '${esc(key)}' AND isin = '${esc(isin)}'` +
-    (date ? ` AND benpos_date = DATE '${esc(date)}'` : "");
+    `p.investor_key = '${esc(key)}' AND p.isin = '${esc(isin)}'` +
+    (date ? ` AND p.benpos_date = DATE '${esc(date)}'` : "");
   return query<PositionPii>(
-    `SELECT source_file, source_row, ` +
-      `NULLIF(account_id, '') AS account_no, ` +
-      `NULLIF(pan1, '') AS pan, ` +
-      `NULLIF(mobile, '') AS phone, ` +
-      `NULLIF(email, '') AS email ` +
-      `FROM holdings WHERE ${w} ORDER BY total_qty DESC NULLS LAST`
+    `SELECT p.source_file, p.source_row, ` +
+      `NULLIF(h.account_id, '') AS account_no, ` +
+      `NULLIF(h.pan1, '') AS pan, ` +
+      `NULLIF(h.mobile, '') AS phone, ` +
+      `NULLIF(h.email, '') AS email, ` +
+      `p.jh_name, p.dob, p.acc_status, p.acc_category, p.acc_type, p.acc_subtype, ` +
+      `p.bank_name, p.micr, p.ifsc, p.address_full, p.pin, ` +
+      `p.has_email, p.has_phone, p.validation_flags ` +
+      `FROM position_detail p ` +
+      `JOIN holdings h USING (source_file, source_row) ` +
+      `WHERE ${w} ORDER BY p.total_qty DESC NULLS LAST`
   );
 }
 

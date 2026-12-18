@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { Mail, Phone } from "lucide-react";
 import { fmtInt } from "@/lib/format";
 import { companyStats, positionDetail, shareholderProfile, type PositionRow } from "@/lib/queries";
 import { Badge } from "@/components/ui/badge";
@@ -87,70 +86,9 @@ function PositionPanel({
         )}
       </div>
 
-      <div className="px-[19px] pb-[18px]">
-        <h3 className="border-b border-ink pb-2 font-mono text-[10px] font-extrabold tracking-[0.12em]">
-          ACCOUNT PROFILE
-        </h3>
-        <div className="mt-2 grid grid-cols-2 border-t border-l border-line">
-          <div className={cell}>
-            <span className={lab}>Second holder</span>
-            <strong className="text-[11px]">{p.jh_name || "—"}</strong>
-          </div>
-          <div className={cell}>
-            <span className={lab}>Date of birth</span>
-            <strong className="text-[11px]">{p.dob || "Not reported"}</strong>
-          </div>
-          <div className={cell}>
-            <span className={lab}>Status / Category</span>
-            <strong className="text-[11px]">
-              {[p.acc_status, p.acc_category].filter(Boolean).join(" / ") || "—"}
-            </strong>
-          </div>
-          <div className={cell}>
-            <span className={lab}>Type / Subtype</span>
-            <strong className="text-[11px]">
-              {[p.acc_type, p.acc_subtype].filter(Boolean).join(" / ") || "—"}
-            </strong>
-          </div>
-        </div>
-      </div>
-
-      <div className="px-[19px] pb-[18px]">
-        <h3 className="border-b border-ink pb-2 font-mono text-[10px] font-extrabold tracking-[0.12em]">
-          LOCATION AND BANK
-        </h3>
-        <div className="mt-2 grid grid-cols-2 border-t border-l border-line">
-          <div className={cell}>
-            <span className={lab}>Location</span>
-            <strong className="text-[11px]">{p.address_full || "—"}</strong>
-          </div>
-          <div className={cell}>
-            <span className={lab}>Pincode</span>
-            <strong className="text-[11px]">{p.pin || "—"}</strong>
-          </div>
-          <div className={cell}>
-            <span className={lab}>Bank</span>
-            <strong className="text-[11px]">{p.bank_name || "—"}</strong>
-          </div>
-          <div className={cell}>
-            <span className={lab}>IFSC{ p.micr ? " / MICR" : ""}</span>
-            <strong className="text-[11px]">
-              {[p.ifsc, p.micr].filter(Boolean).join(" / ") || "—"}
-            </strong>
-          </div>
-          <div className={cell}>
-            <span className={lab}>Contact markers</span>
-            <span className="flex gap-2">
-              <Mail size={14} className={p.has_email ? "text-ink" : "text-line"} />
-              <Phone size={14} className={p.has_phone ? "text-ink" : "text-line"} />
-            </span>
-          </div>
-          <div className={cell}>
-            <span className={lab}>Validation</span>
-            <strong className="text-[11px] text-[#a12917]">{p.validation_flags || "clean"}</strong>
-          </div>
-        </div>
-      </div>
+      <p className="mx-[19px] mb-2 font-mono text-[8px]/[1.4] text-muted">
+        Account profile, contact, location and bank details are locked below.
+      </p>
 
       <PiiReveal
         investorKey={investorKey}
