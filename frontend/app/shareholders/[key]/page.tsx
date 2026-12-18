@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { fmtInt } from "@/lib/format";
+import { fmtInt, fmtPct } from "@/lib/format";
 import { shareholderProfile } from "@/lib/queries";
 import { Card, ConfidenceBadge, DataTable, PageLink, StatCard } from "@/components/ui";
 import { CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,12 +19,13 @@ async function ShareholderContent({ params }: { params: Promise<{ key: string }>
   if (!/^ik_[0-9a-f]{16}$/.test(key)) {
     return <p className="py-10 text-muted">Invalid investor key.</p>;
   }
-  const { identity, portfolio } = await shareholderProfile(key);
+  const { identity, currentPortfolio, historicalPortfolio, sectorExposure } =
+    await shareholderProfile(key);
   if (!identity) return <p className="py-10 text-muted">Unknown investor.</p>;
 
-  const flagged = portfolio.filter((p) => p.validation_flags);
-  const totalQty = portfolio.reduce((s, p) => s + Number(p.total_qty || 0), 0);
-  const nDates = new Set(portfolio.map((p) => p.benpos_date)).size;
+  const snapshots = Number(identity.snapshots_observed ?? 0);
+  const statusVariant = (s: string): "lime" | "orange" | "default" =>
+    s === "current" ? "lime" : s === "reentered" ? "orange" : "default";
 
   return (
     <div className="space-y-4 pt-6">
@@ -41,50 +42,144 @@ async function ShareholderContent({ params }: { params: Promise<{ key: string }>
       </div>
 
       <div className="grid grid-cols-2 gap-[15px] md:grid-cols-4">
-        <StatCard label="Companies held" value={fmtInt(portfolio.length)} />
-        <StatCard label="Observed qty" value={fmtInt(totalQty)} sub="across held companies — breadth, not value" />
-        <StatCard label="Snapshots" value={fmtInt(nDates)} sub="history depth" />
-        <StatCard label="Flagged rows" value={fmtInt(flagged.length)} sub="validation flags" />
+        <StatCard label="Current holdings" value={fmtInt(currentPortfolio.length)} sub="held in latest snapshot" />
+        <StatCard label="Historical companies" value={fmtInt(historicalPortfolio.length)} sub="ever observed" />
+        <StatCard label="Sectors held" value={fmtInt(sectorExposure.length)} sub="current portfolio, by company count" />
+        <StatCard label="Snapshots" value={fmtInt(snapshots)} sub="history depth" />
       </div>
 
       <Card>
         <CardHeader>
           <CardTitle>Current portfolio</CardTitle>
-          <Badge variant="ink">{nDates <= 1 ? "1 SNAPSHOT" : `${nDates} SNAPSHOTS`}</Badge>
+          <Badge variant="ink">LATEST SNAPSHOT</Badge>
         </CardHeader>
         <CardContent className="p-0">
-          <DataTable head={["Company", "ISIN", "Date", "Qty", "Depo", "Flags", ""]}>
-            {portfolio.map((p, i) => (
+          <DataTable head={["Company", "ISIN", "Sector", "Date", "Qty", "Depo", "Flags", ""]}>
+            {currentPortfolio.map((p, i) => (
               <tr key={`${p.isin}-${p.benpos_date}-${i}`} className="transition-colors hover:bg-[#eeeadf]">
                 <td className="px-3 py-[11px]">
                   <PageLink href={`/companies/${p.isin}`}>{p.company_name ?? p.isin}</PageLink>
                 </td>
                 <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{p.isin}</td>
+                <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{p.sector}</td>
                 <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{p.benpos_date}</td>
                 <td className="px-3 py-[11px] text-right font-bold">{fmtInt(p.total_qty)}</td>
-                <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{p.depository}</td>
+                <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{p.depository ?? "—"}</td>
                 <td className="px-3 py-[11px] font-mono text-[11px] text-[#a12917]">{p.validation_flags ?? ""}</td>
-              <td className="px-3 py-[11px]">
-                <Link
-                  href={`/shareholders/${key}/${p.isin}?date=${p.benpos_date}`}
-                  className="inline-grid h-[27px] w-[27px] place-items-center border border-ink hover:bg-lime"
-                  aria-label="Position detail"
-                >
-                  →
-                </Link>
-              </td>
+                <td className="px-3 py-[11px]">
+                  <Link
+                    href={`/shareholders/${key}/${p.isin}?date=${p.benpos_date}`}
+                    className="inline-grid h-[27px] w-[27px] place-items-center border border-ink hover:bg-lime"
+                    aria-label="Position detail"
+                  >
+                    →
+                  </Link>
+                </td>
               </tr>
             ))}
-            {portfolio.length === 0 && (
+            {currentPortfolio.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-3 py-6 text-center text-muted">
-                  No positions.
+                <td colSpan={8} className="px-3 py-6 text-center text-muted">
+                  No current positions.
                 </td>
               </tr>
             )}
           </DataTable>
         </CardContent>
-        {nDates <= 1 && (
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Sector exposure</CardTitle>
+          <Badge>{sectorExposure.length ? `${sectorExposure.length} SECTORS` : "NO DATA"}</Badge>
+        </CardHeader>
+        <CardContent className="p-0">
+          <DataTable head={["Sector", "Companies", "Share of current portfolio"]}>
+            {sectorExposure.map((s) => (
+              <tr key={s.sector} className="transition-colors hover:bg-[#eeeadf]">
+                <td className="px-3 py-[11px] font-medium">{s.sector}</td>
+                <td className="px-3 py-[11px] font-bold">{fmtInt(s.company_count)}</td>
+                <td className="px-3 py-[11px]">
+                  <div className="flex items-center gap-2">
+                    <div className="h-[8px] w-full max-w-[240px] border border-ink bg-[#e8e4d9]">
+                      <div className="h-full bg-lime" style={{ width: `${Math.min(100, s.pct)}%` }} />
+                    </div>
+                    <span className="font-mono text-[11px]">{fmtPct(s.pct)}</span>
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {sectorExposure.length === 0 && (
+              <tr>
+                <td colSpan={3} className="px-3 py-6 text-center text-muted">
+                  No sector exposure.
+                </td>
+              </tr>
+            )}
+          </DataTable>
+        </CardContent>
+        <p className="border-t border-line bg-[#e9e5da] px-4 py-[11px] font-mono text-[9px]/[1.45] text-muted">
+          Equal-weighted by company count; quantities across securities are not comparable. Unmapped
+          companies appear as Unclassified.
+        </p>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Historical portfolio</CardTitle>
+          <Badge variant="ink">ALL OBSERVED</Badge>
+        </CardHeader>
+        <CardContent className="p-0">
+          <DataTable
+            head={[
+              "Company",
+              "ISIN",
+              "Sector",
+              "Status",
+              "First seen",
+              "Last seen",
+              "Duration",
+              "Snapshots",
+              "Latest qty",
+              "",
+            ]}
+          >
+            {historicalPortfolio.map((p) => (
+              <tr key={p.isin} className="transition-colors hover:bg-[#eeeadf]">
+                <td className="px-3 py-[11px]">
+                  <PageLink href={`/companies/${p.isin}`}>{p.company_name ?? p.isin}</PageLink>
+                </td>
+                <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{p.isin}</td>
+                <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{p.sector}</td>
+                <td className="px-3 py-[11px]">
+                  <Badge variant={statusVariant(p.status)}>{p.status}</Badge>
+                </td>
+                <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{p.first_seen}</td>
+                <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{p.last_seen}</td>
+                <td className="px-3 py-[11px] font-mono text-[11px]">{fmtInt(p.duration_days)} d</td>
+                <td className="px-3 py-[11px] font-mono text-[11px]">{fmtInt(p.snapshots_observed)}</td>
+                <td className="px-3 py-[11px] text-right font-bold">{fmtInt(p.latest_qty)}</td>
+                <td className="px-3 py-[11px]">
+                  <Link
+                    href={`/shareholders/${key}/${p.isin}?date=${p.last_seen}`}
+                    className="inline-grid h-[27px] w-[27px] place-items-center border border-ink hover:bg-lime"
+                    aria-label="Latest position detail"
+                  >
+                    →
+                  </Link>
+                </td>
+              </tr>
+            ))}
+            {historicalPortfolio.length === 0 && (
+              <tr>
+                <td colSpan={10} className="px-3 py-6 text-center text-muted">
+                  No observed positions.
+                </td>
+              </tr>
+            )}
+          </DataTable>
+        </CardContent>
+        {snapshots <= 1 && (
           <p className="border-t border-line bg-[#e9e5da] px-4 py-[11px] font-mono text-[9px]/[1.45] text-muted">
             First seen / holding duration activate once a second weekly snapshot lands.
           </p>

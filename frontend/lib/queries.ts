@@ -29,13 +29,35 @@ export type HolderRow = {
   identity_confidence: string | null;
 };
 
-export type PortfolioRow = {
+export type CurrentPortfolioRow = {
   benpos_date: string;
   isin: string;
   company_name: string | null;
-  depository: string;
+  sector: string;
+  depository: string | null;
   total_qty: number;
   validation_flags: string | null;
+};
+
+export type HistoricalPortfolioRow = {
+  isin: string;
+  company_name: string | null;
+  sector: string;
+  active: boolean;
+  status: "current" | "exited" | "reentered";
+  first_seen: string;
+  last_seen: string;
+  duration_days: number;
+  snapshots_observed: number;
+  latest_qty: number;
+  depository: string | null;
+  validation_flags: string | null;
+};
+
+export type SectorExposureRow = {
+  sector: string;
+  company_count: number;
+  pct: number;
 };
 
 export const COMPANY_BEHAVIOURS = ["growth", "accumulation", "churn", "stability"] as const;
@@ -221,27 +243,105 @@ export async function searchShareholders(q: string, limit = 50) {
 
 export async function shareholderProfile(key: string) {
   const k = esc(key);
-  const [portfolio, identity] = await Promise.all([
-    query<PortfolioRow>(
-      `SELECT benpos_date, isin, MAX(company_name) AS company_name, ` +
-        `STRING_AGG(DISTINCT depository, '+') AS depository, ` +
-        `SUM(total_qty) AS total_qty, ` +
-        `NULLIF(STRING_AGG(DISTINCT NULLIF(validation_flags, ''), ';'), '') AS validation_flags ` +
-        `FROM holdings_display WHERE investor_key = '${k}' ` +
-        `GROUP BY benpos_date, isin ORDER BY benpos_date DESC, total_qty DESC NULLS LAST`
+  const [historicalPortfolio, identity] = await Promise.all([
+    query<HistoricalPortfolioRow>(
+      `WITH me AS (` +
+        `  SELECT CAST(benpos_date AS DATE) AS benpos_date, isin, ` +
+        `         MAX(company_name) AS company_name, ` +
+        `         SUM(total_qty) AS qty, ` +
+        `         STRING_AGG(DISTINCT depository, '+') AS depository, ` +
+        `         NULLIF(STRING_AGG(DISTINCT NULLIF(validation_flags, ''), ';'), '') AS validation_flags ` +
+        `  FROM holdings_display WHERE investor_key = '${k}' ` +
+        `  GROUP BY CAST(benpos_date AS DATE), isin` +
+        `), latest AS (` +
+        `  SELECT MAX(CAST(benpos_date AS DATE)) AS d FROM holdings_display` +
+        `), date_seq AS (` +
+        `  SELECT benpos_date, ` +
+        `         LAG(benpos_date) OVER (ORDER BY benpos_date) AS prev_date ` +
+        `  FROM (SELECT DISTINCT CAST(benpos_date AS DATE) AS benpos_date FROM holdings_display)` +
+        `), presence AS (` +
+        `  SELECT DISTINCT isin, benpos_date FROM me` +
+        `), runs AS (` +
+        `  SELECT p.isin, ` +
+        `         SUM(CASE WHEN ds.prev_date IS NULL OR NOT EXISTS (` +
+        `           SELECT 1 FROM presence p2 ` +
+        `           WHERE p2.isin = p.isin AND p2.benpos_date = ds.prev_date` +
+        `         ) THEN 1 ELSE 0 END) AS entry_count ` +
+        `  FROM presence p JOIN date_seq ds ON ds.benpos_date = p.benpos_date ` +
+        `  GROUP BY p.isin` +
+        `), agg AS (` +
+        `  SELECT m.isin, MAX(m.company_name) AS company_name, ` +
+        `         MIN(m.benpos_date) AS first_seen, MAX(m.benpos_date) AS last_seen, ` +
+        `         DATE_DIFF('day', MIN(m.benpos_date), MAX(m.benpos_date)) AS duration_days, ` +
+        `         COUNT(*) AS snapshots_observed, ` +
+        `         ARG_MAX(m.qty, m.benpos_date) AS latest_qty, ` +
+        `         ARG_MAX(m.depository, m.benpos_date) AS depository, ` +
+        `         ARG_MAX(m.validation_flags, m.benpos_date) AS validation_flags ` +
+        `  FROM me m GROUP BY m.isin` +
+        `) ` +
+        `SELECT a.isin, a.company_name, ` +
+        `       COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector, ` +
+        `       a.last_seen = (SELECT d FROM latest) AS active, ` +
+        `       CASE ` +
+        `         WHEN COALESCE(r.entry_count, 1) > 1 THEN 'reentered' ` +
+        `         WHEN a.last_seen = (SELECT d FROM latest) THEN 'current' ` +
+        `         ELSE 'exited' ` +
+        `       END AS status, ` +
+        `       a.first_seen, a.last_seen, a.duration_days, a.snapshots_observed, ` +
+        `       a.latest_qty, a.depository, a.validation_flags ` +
+        `FROM agg a ` +
+        `LEFT JOIN runs r ON r.isin = a.isin ` +
+        `LEFT JOIN company_meta cm ON cm.isin = a.isin ` +
+        `ORDER BY (a.last_seen = (SELECT d FROM latest)) DESC, ` +
+        `         a.last_seen DESC, a.latest_qty DESC NULLS LAST, a.isin`
     ),
     query<{
       investor_key: string;
       name: string | null;
       identity_confidence: string | null;
       key_type: string | null;
+      first_seen: string | null;
+      last_seen: string | null;
+      snapshots_observed: number;
     }>(
       `SELECT investor_key, MAX(holder1) AS name, ` +
-        `MAX(identity_confidence) AS identity_confidence, MAX(key_type) AS key_type ` +
+        `MAX(identity_confidence) AS identity_confidence, MAX(key_type) AS key_type, ` +
+        `MIN(CAST(benpos_date AS DATE)) AS first_seen, ` +
+        `MAX(CAST(benpos_date AS DATE)) AS last_seen, ` +
+        `COUNT(DISTINCT benpos_date) AS snapshots_observed ` +
         `FROM holdings_display WHERE investor_key = '${k}' GROUP BY investor_key`
     ),
   ]);
-  return { identity: identity[0] ?? null, portfolio };
+  const currentPortfolio: CurrentPortfolioRow[] = historicalPortfolio
+    .filter((r) => r.active)
+    .map((r) => ({
+      benpos_date: r.last_seen,
+      isin: r.isin,
+      company_name: r.company_name,
+      sector: r.sector,
+      depository: r.depository,
+      total_qty: r.latest_qty,
+      validation_flags: r.validation_flags,
+    }));
+  const sectorCounts = new Map<string, number>();
+  for (const r of currentPortfolio) {
+    const sector = r.sector || "Unclassified";
+    sectorCounts.set(sector, (sectorCounts.get(sector) ?? 0) + 1);
+  }
+  const sectorExposure: SectorExposureRow[] = Array.from(
+    sectorCounts,
+    ([sector, company_count]) => ({
+      sector,
+      company_count,
+      pct: currentPortfolio.length ? (company_count * 100) / currentPortfolio.length : 0,
+    })
+  ).sort((a, b) => b.company_count - a.company_count || a.sector.localeCompare(b.sector));
+  return {
+    identity: identity[0] ?? null,
+    currentPortfolio,
+    historicalPortfolio,
+    sectorExposure,
+  };
 }
 
 export type LeaderRow = {

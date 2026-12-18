@@ -141,6 +141,17 @@ export function viewStatements(): string[] {
         `CAST(NULL AS VARCHAR) AS behaviour WHERE FALSE`
     );
   }
+  if (has("company_meta.csv")) {
+    stmts.push(
+      `CREATE OR REPLACE VIEW company_meta AS SELECT * FROM read_csv('${root}/company_meta.csv', header = true, ` +
+        `columns = {'isin': 'VARCHAR', 'sector': 'VARCHAR'})`
+    );
+  } else {
+    stmts.push(
+      `CREATE OR REPLACE VIEW company_meta AS SELECT ` +
+        `CAST(NULL AS VARCHAR) AS isin, CAST(NULL AS VARCHAR) AS sector WHERE FALSE`
+    );
+  }
   if (has("overview_stats.csv")) {
     stmts.push(
       `CREATE OR REPLACE VIEW overview_stats AS SELECT * FROM read_csv('${root}/overview_stats.csv', header = true)`

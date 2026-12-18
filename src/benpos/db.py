@@ -194,6 +194,30 @@ def _is_lock_error(err: Exception) -> bool:
     return any(t in msg for t in LOCK_RE)
 
 
+def _write_company_meta(out_root: Path, company_map: str | None) -> str:
+    """Export optional isin -> sector mapping for the UI."""
+    path = Path(company_map) if company_map else out_root.parent / "company_map.csv"
+    sectors: dict[str, str] = {}
+    if path.exists():
+        with path.open(newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            cols = {(c or "").strip().lower(): c for c in (reader.fieldnames or [])}
+            ic, sc = cols.get("isin"), cols.get("sector")
+            if ic and sc:
+                for row in reader:
+                    isin = (row.get(ic) or "").strip()
+                    sector = (row.get(sc) or "").strip()
+                    if isin and sector:
+                        sectors[isin] = sector
+    dest = out_root / "company_meta.csv"
+    with dest.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["isin", "sector"])
+        for isin in sorted(sectors):
+            writer.writerow([isin, sectors[isin]])
+    return dest.as_posix()
+
+
 def _exists(con, name: str) -> bool:
     try:
         con.execute(f"SELECT 1 FROM {name} LIMIT 0")
@@ -365,6 +389,12 @@ def build_db(out_root: str, ca_path: str | None = None,
         # .duckdb file itself, so rebuilds can't collide with browsing).
         con.execute(
             f"COPY (SELECT * FROM company_stats) TO '{abs_root}/company_stats.csv' (HEADER)"
+        )
+        meta_path = _write_company_meta(Path(abs_root), company_map)
+        con.execute(
+            "CREATE OR REPLACE TABLE company_meta AS "
+            f"SELECT * FROM read_csv('{meta_path}', header = true, "
+            "columns = {'isin': 'VARCHAR', 'sector': 'VARCHAR'})"
         )
         con.execute(BEHAVIOUR_DDL)
         con.execute("DELETE FROM company_behaviour")
