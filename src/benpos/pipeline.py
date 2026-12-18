@@ -246,8 +246,40 @@ def load_company_map(path: str | None) -> dict:
     if not ic:
         raise ValueError("company-map CSV needs isin[,company_name] columns")
     if nc:
-        return dict(zip(m[ic].str.strip(), m[nc].str.strip()))
+        out: dict = {}
+        for isin, name in zip(m[ic], m[nc]):
+            nm = "" if pd.isna(name) else str(name).strip()
+            out[str(isin).strip()] = nm or None  # blank name -> NULL (UI falls back to ISIN)
+        return out
     return {k.strip(): None for k in m[ic]}
+
+
+def append_new_isins(map_path: str, known: dict, isins) -> list[str]:
+    """Append ISINs missing from company_map.csv as `isin,,` rows (to fill in).
+
+    Appends in place so existing rows/comments stay untouched; returns the new
+    ISINs. Blank company_name/security_code means "not set yet": the name falls
+    back to the ISIN and CA matching simply skips the row.
+    """
+    new = sorted({str(i).strip() for i in isins
+                  if i and str(i).strip() and str(i).strip() not in known})
+    if not new:
+        return []
+    p = Path(map_path)
+    text = p.read_text(encoding="utf-8-sig") if p.exists() else ""
+    has_header = bool(text.strip())
+    cols = [c.strip().lower() for c in text.splitlines()[0].split(",")] if has_header else []
+    if has_header and "isin" not in cols:
+        raise ValueError("company-map CSV needs an isin column")
+    blanks = "," * (len(cols) - 1) if has_header else ",,"
+    if not has_header:
+        text = "isin,company_name,security_code\n"
+    elif not text.endswith(("\n", "\r")):
+        text += "\n"
+    text += "".join(f"{isin}{blanks}\n" for isin in new)
+    with p.open("w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    return new
 
 
 def process_all(
@@ -281,6 +313,12 @@ def process_all(
         )
         records.append(rec)
         reports.append(rep)
+    added = append_new_isins(
+        company_map, cmap, [rec.get("isin") for rec in records]
+    ) if company_map else []
+    if added:
+        print(f"company_map: appended {len(added)} new ISIN(s) "
+              f"(company_name/security_code blank): {', '.join(added)}")
     if records:
         manifest = pd.concat([manifest, pd.DataFrame(records)], ignore_index=True)
         Path(out_root).mkdir(parents=True, exist_ok=True)

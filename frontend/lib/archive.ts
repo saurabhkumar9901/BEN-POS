@@ -192,6 +192,26 @@ function ingestedByFile(): Map<string, Ingested> {
   return out;
 }
 
+/** `_ca_manifest.csv` (written by build-db) keyed by source_file. */
+function caIngestedByFile(): Map<string, Ingested> {
+  const out = new Map<string, Ingested>();
+  for (const r of readCsv(path.join(PROCESSED_DIR, "_ca_manifest.csv"))) {
+    const name = r.source_file ?? "";
+    if (!name) continue;
+    const rows = Number(r.rows);
+    const flagged = Number(r.flagged);
+    out.set(name, {
+      isin: "",
+      benposDate: r.max_ex_date ?? "",
+      depository: "",
+      rows: Number.isFinite(rows) ? rows : 0,
+      flagged: Number.isFinite(flagged) ? flagged : null,
+      processedAt: r.built_at ?? "",
+    });
+  }
+  return out;
+}
+
 /** Relative posix paths of the drops sitting on this desk. */
 function localFiles(): Set<string> {
   const out = new Set<string>();
@@ -261,6 +281,7 @@ async function loadArchive(): Promise<ArchiveView> {
   const objects = Array.isArray(parsed) ? (parsed as unknown[]).flatMap(toObject) : [];
 
   const ingested = ingestedByFile();
+  const ingestedCa = caIngestedByFile();
   const local = localFiles();
   const drops: ArchiveRow[] = [];
   const ca: ArchiveRow[] = [];
@@ -276,7 +297,8 @@ async function loadArchive(): Promise<ArchiveView> {
     seen.add(rel);
 
     const name = rel.split("/").pop() ?? rel;
-    const hit = ingested.get(name);
+    const isCa = rel.toLowerCase().startsWith("ca/");
+    const hit = (isCa ? ingestedCa : ingested).get(name);
     const row: ArchiveRow = {
       key: obj.key,
       rel,
@@ -295,7 +317,7 @@ async function loadArchive(): Promise<ArchiveView> {
     if (hit) ingestedCount += 1;
     if (row.notLocal) notLocal += 1;
     bytes += obj.size;
-    (rel.toLowerCase().startsWith("ca/") ? ca : drops).push(row);
+    (isCa ? ca : drops).push(row);
   }
 
   const byDate = (a: ArchiveRow, b: ArchiveRow) =>

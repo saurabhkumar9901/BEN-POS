@@ -21,7 +21,8 @@ import pandas as pd
 BONUS_RE = re.compile(r"bonus\D*(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)", re.I)
 SPLIT_RE = re.compile(
     r"(?:split|sub[\s-]?divis|face value|fv)[^\d]*"
-    r"(\d+(?:\.\d+)?)\s*(?:to|/|->|into)\s*(?:re\.?|rs\.?)?\s?(\d+(?:\.\d+)?)",
+    r"(\d+(?:\.\d+)?)\s*(?:/-)?\s*(?:to|/|->|into)\s*"
+    r"(?:re\.?|rs\.?)?\s?(\d+(?:\.\d+)?)",
     re.I,
 )
 

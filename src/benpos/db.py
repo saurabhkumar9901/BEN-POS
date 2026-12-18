@@ -11,6 +11,9 @@ Parquet stays the append-only asset; benpos.duckdb holds:
 """
 from __future__ import annotations
 
+import csv
+import hashlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 DB_NAME = "benpos.duckdb"
@@ -302,6 +305,11 @@ def _build_ca(con, root: Path, ca_path: str, company_map: str | None) -> None:
     ).fetchdf()
     name_to_isin = {str(n).upper(): str(i) for n, i in zip(isins["nm"], isins["isin"])}
     events = resolve_isin(events, code_to_isin, name_to_isin)
+    # The BSE CA feed is market-wide (tens of thousands of events); only the
+    # securities mapped to a desk ISIN (via company_map security_code or a
+    # holding's company name) are ours. Drop the rest silently and count them.
+    dropped = int(events["isin"].isna().sum())
+    events = events[events["isin"].notna()].reset_index(drop=True)
 
     con.execute(
         "CREATE TABLE IF NOT EXISTS ca_events ("
@@ -348,12 +356,32 @@ def _build_ca(con, root: Path, ca_path: str, company_map: str | None) -> None:
     for r in open_issues.itertuples(index=False):
         print(f"CA WARNING [{r.status}]: {r.security_code} {r.security_name} "
               f"{r.ex_date} '{r.purpose_raw}' (isin={r.isin})")
-    unresolved = events[events["isin"].isna()]
-    for r in unresolved.itertuples(index=False):
-        print(f"CA WARNING [unresolved]: code={r.security_code} "
-              f"name='{r.security_name}/{r.ca_company_name}' not matched to any ISIN")
     n_parsed = int((events["status"] == "parsed").sum())
+    # Mirror of the BENPOS manifest for /ingestion: one row recording what the
+    # current ca_events table was built from (join key: source_file basename).
+    ca_file = Path(ca_path)
+    max_ex = events["ex_date"].dropna().max() if len(events) else None
+    with (Path(root) / "_ca_manifest.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=[
+            "source_file", "checksum_md5", "rows", "parsed", "flagged",
+            "skipped", "max_ex_date", "isins", "built_at",
+        ])
+        w.writeheader()
+        w.writerow({
+            "source_file": ca_file.name,
+            "checksum_md5": hashlib.md5(ca_file.read_bytes()).hexdigest(),
+            "rows": len(events),
+            "parsed": n_parsed,
+            "flagged": len(open_issues),
+            "skipped": dropped,
+            "max_ex_date": "" if max_ex is None or max_ex != max_ex
+            else str(max_ex),
+            "isins": int(events["isin"].nunique()) if len(events) else 0,
+            "built_at": datetime.now(timezone.utc)
+            .isoformat(timespec="seconds").replace("+00:00", "Z"),
+        })
     print(f"ca_events: {len(events)} rows ({n_parsed} parsed), "
+          f"{dropped} non-desk rows skipped, "
           f"factors for {len(factors)} company-snapshots")
 
 

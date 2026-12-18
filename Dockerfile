@@ -33,7 +33,9 @@ RUN apt-get update \
 ENV PATH="/opt/venv/bin:$PATH"
 WORKDIR /app
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+# awscli: /ingestion lists the S3 archive by shelling out to `aws`
+# (frontend/lib/archive.ts); the slim base image ships no AWS CLI.
+RUN pip install --no-cache-dir -r requirements.txt awscli
 COPY src/ ./src/
 COPY company_map.csv ./
 COPY deploy/start.sh /app/start.sh

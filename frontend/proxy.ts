@@ -27,11 +27,11 @@ export function proxy(request: NextRequest) {
     (p) => pathname === p || pathname.startsWith(p + "/")
   );
   if (isPublic) {
-    // Authenticated users don't need the login page.
-    const session = request.cookies.get(AUTH_COOKIE_NAME)?.value;
-    if (isSessionFreshOptimistic(session)) {
-      return NextResponse.redirect(new URL("/", request.url));
-    }
+    // Never bounce /login away on the optimistic check: it cannot verify the
+    // signature, so a cookie minted under a different SESSION_SECRET (e.g. a
+    // pre-Docker local dev session) would pass here, fail Shell's real check,
+    // and render the bare shell with no way back to the login form. The login
+    // action overwrites any stale cookie on success.
     return NextResponse.next();
   }
 

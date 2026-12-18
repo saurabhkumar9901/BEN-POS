@@ -1,0 +1,43 @@
+# The whole desk in one container: Next.js UI + Python pipeline behind it.
+#
+#   docker compose up --build          # http://localhost:3000
+#   docker compose exec desk python -m benpos stats --output processed --isin INE039C01032
+#   docker compose down
+#
+# Raw drops are read from ./data (copy files in from the host — the documented
+# intake path), output lands in ./processed. The two bind mounts stand in for
+# the Azure Files share that deploy/start.sh expects at /mnt/share, so the same
+# image runs here and on ACA.
+services:
+  desk:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: benpos-desk:local
+    container_name: benpos-desk
+    env_file:
+      - .env
+    ports:
+      - "${BENPOS_PORT:-3000}:3000"
+    volumes:
+      - ./data:/mnt/share/data
+      - ./processed:/mnt/share/processed
+      # Editable from the host without an image rebuild: auto-appended ISINs
+      # and security_codes are picked up by the next ingest / build-db.
+      - ./company_map.csv:/app/company_map.csv
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    healthcheck:
+      # No curl/wget in the slim base image; node is always there.
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3

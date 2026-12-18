@@ -9,10 +9,11 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from pathlib import Path
 
 from .db import build_db, company_snapshot
-from .pipeline import process_all
+from .pipeline import md5_of, process_all
 
 
 def _add_process_args(p: argparse.ArgumentParser, required: bool = True) -> None:
@@ -53,8 +54,24 @@ def _newest_ca(ca_dir: str) -> str | None:
     return str(max(found, key=lambda p: p.stat().st_mtime)) if found else None
 
 
+def _ca_changed(out_root: str, ca_path: str | None) -> bool:
+    """True when the CA file differs from the one recorded in _ca_manifest.csv."""
+    if not ca_path:
+        return False
+    man = Path(out_root) / "_ca_manifest.csv"
+    try:
+        with man.open(newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+    except OSError:
+        return True  # never recorded (or unreadable) -> rebuild once
+    last = rows[0] if rows else {}
+    if Path(ca_path).name != last.get("source_file"):
+        return True
+    return md5_of(ca_path) != last.get("checksum_md5")
+
+
 def cmd_ingest(args: argparse.Namespace) -> None:
-    """process -> build-db, but skip the rebuild when no file was added."""
+    """process -> build-db, but skip the rebuild when nothing changed."""
     manifest_path = Path(args.output) / "_manifest.csv"
     before = _manifest_rows(manifest_path)
     manifest = process_all(
@@ -63,11 +80,14 @@ def cmd_ingest(args: argparse.Namespace) -> None:
         emit=args.emit, force=args.force,
     )
     added = len(manifest) - before
+    ca_path = args.ca or _newest_ca(args.ca_dir)
+    ca_changed = _ca_changed(args.output, ca_path)
     print(f"ingest: {added} new manifest row(s) ({before} -> {len(manifest)})")
-    if added <= 0 and not args.force:
+    if added <= 0 and not args.force and not ca_changed:
         print("ingest: nothing new, skipping build-db")
         return
-    ca_path = args.ca or _newest_ca(args.ca_dir)
+    if added <= 0 and ca_changed:
+        print("ingest: corporate actions changed since last build-db")
     if ca_path:
         print(f"ingest: corporate actions <- {ca_path}")
     path = build_db(args.output, ca_path=ca_path, company_map=args.company_map,
