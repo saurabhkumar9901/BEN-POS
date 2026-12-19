@@ -29,16 +29,26 @@ async function ShareholderContent({ params }: { params: Promise<{ key: string }>
 
   return (
     <div className="space-y-4 pt-6">
-      <div>
-        <Link href="/shareholders" className="font-mono text-[10px] text-muted hover:text-ink hover:underline">
-          ← INVESTORS
-        </Link>
-        <h1 className="mt-1 flex flex-wrap items-center gap-2 text-[clamp(28px,3.5vw,44px)] leading-none font-bold tracking-[-0.04em]">
-          {identity.name ?? "—"} <ConfidenceBadge level={identity.identity_confidence} />
-        </h1>
-        <p className="mt-1 font-mono text-[11px] text-muted">
-          {identity.investor_key} · KEY TYPE {identity.key_type ?? "—"}
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <Link href="/shareholders" className="font-mono text-[10px] text-muted hover:text-ink hover:underline">
+            ← INVESTORS
+          </Link>
+          <h1 className="mt-1 flex flex-wrap items-center gap-2 text-[clamp(28px,3.5vw,44px)] leading-none font-bold tracking-[-0.04em]">
+            {identity.name ?? "—"} <ConfidenceBadge level={identity.identity_confidence} />
+          </h1>
+          <p className="mt-1 font-mono text-[11px] text-muted">
+            {identity.investor_key} · KEY TYPE {identity.key_type ?? "—"}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Link
+            href={`/history?tab=timeline&entity=investor&investor=${key}`}
+            className="inline-flex h-9 items-center border-2 border-ink bg-panel px-3 font-mono text-[10px] font-extrabold uppercase hover:bg-lime"
+          >
+            History →
+          </Link>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-[15px] md:grid-cols-4">

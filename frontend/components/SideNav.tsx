@@ -8,6 +8,7 @@ import {
   Building2,
   ChartPie,
   Database,
+  History,
   LayoutDashboard,
   Network,
   ShieldAlert,
@@ -26,6 +27,7 @@ const NAV = [
   { href: "/networks", label: "Networks", icon: Network, active: "bg-blue text-white border-blue" },
   { href: "/ownership", label: "Ownership", icon: ChartPie, active: "bg-pink text-ink border-pink" },
   { href: "/signals", label: "Signals", icon: Activity, active: "bg-lime text-ink border-lime" },
+  { href: "/history", label: "History", icon: History, active: "bg-orange text-ink border-orange" },
   { href: "/ingestion", label: "Ingestion", icon: ShieldAlert, active: "bg-ink text-lime border-lime" },
 ];
 

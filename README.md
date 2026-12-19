@@ -105,6 +105,14 @@ persistent accumulator/reducer, investor activity spike — with date/type/
 severity/window/min-streak/search filters, sorting, pagination, and an
 explainable detail panel showing observed vs baseline median/scale/sample,
 threshold, score, severity and cluster members),
+`/history` (Timeline / Compare / Replay / Pattern Search tabs:
+observed company and investor timelines with metric line chart and
+selected-date holder/position lookup, any-date company universe comparison
+with holder-set drilldown and investor portfolio diff, bounded seed-based
+network replay stepping observed frames with diff vs previous frame, and
+reference-based historical pattern search over company-date change vectors;
+single-snapshot datasets show the observed point and explanatory empty
+states for multi-date tabs),
 `/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
 **Ingest now** button with a live log — drops arrive by copying into `data/`,
 not through the browser).
@@ -117,6 +125,10 @@ endpoint with `view=overlap|similar|common|breadth|investor-similar|company-clus
 `/api/signals` (single GET endpoint with
 `view=companies|investors|cluster-members`; filters `date`, `type`, `severity`,
 `window`, `minStreak`, `q`, `sort`, `dir`, `page`, `pageSize`),
+`/api/history` (single GET endpoint with
+`view=dates|timeline-company|timeline-investor|company-holders|investor-positions|compare-companies|compare-company|compare-investor|pattern-search|replay-frame`;
+filters `date`, `from`, `to`, `company`, `investor`, `q`, `change`, `sort`,
+`dir`, `page`, `pageSize`, `seedType`, `seed`),
 `/api/ingestion/archive`, `/api/ingestion/ingest`.
 UI reads `holdings_display`
 (real holder names; PAN / account / phone / email suppressed to
@@ -261,6 +273,25 @@ server + laptop + Actions), `MD_DATABASE` (all three).
   Default API/UI view shows each type's default window to avoid duplicates;
   explicit `window` filters `window_weeks = N` (excluding persistent rows).
   Single-snapshot datasets render an explanatory empty state.
+- History: on-demand queries over existing `holdings_snapshot`,
+  `company_ownership`, `holdings_movements` and `holdings` (no precomputed
+  History tables or `build-db` outputs); observed snapshot dates only — no
+  weekly interpolation or fabricated zeros. Company timeline uses each
+  company's own observed sequence; investor timeline spans global observed
+  dates with zero active positions when absent. Active holders/positions are
+  `is_active AND qty_adj > 0`; depository is derived from `holdings` joined on
+  date/ISIN/investor key. Compare excludes companies not observed on both
+  dates from computed deltas and flags them explicitly; churn =
+  `(entries + exits) / holders_from`, retention = `continued / holders_from`.
+  Pattern Search uses a 6-metric change vector (holder count %, qty %, HHI Δ,
+  top-10 Δ pp, entry rate, exit rate), excludes the reference company, scans
+  company-date rows with a previous snapshot on or before the reference date,
+  robust-standardizes with median/MAD floors (5% pct, 25 HHI, 2 pp/rate), ranks
+  by Euclidean distance and returns top 25 similarity scores. Replay reuses
+  Networks bounded cluster BFS (50 nodes / 200 edges) per observed frame and
+  diffs nodes/edges/members vs the previous observed frame. Compare, Replay
+  and Pattern Search require at least two snapshots and render an explanatory
+  empty state otherwise; invalid API dates/entities/params return 400.
 - MotherDuck sync: existing table sync unchanged; movement snapshot dates and
   pairs upload as their own remote tables (`holdings_snapshot_*`,
   `holdings_movements_*`, `holdings_company_movements_*`,

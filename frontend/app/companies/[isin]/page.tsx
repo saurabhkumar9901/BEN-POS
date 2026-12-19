@@ -88,6 +88,12 @@ async function CompanyContent({
           >
             Signals →
           </Link>
+          <Link
+            href={`/history?tab=timeline&entity=company&company=${isin}&date=${date}`}
+            className="inline-flex h-9 items-center border-2 border-ink bg-panel px-3 font-mono text-[10px] font-extrabold uppercase hover:bg-lime"
+          >
+            History →
+          </Link>
           <DateSelect dates={dates} value={date} />
         </div>
       </div>

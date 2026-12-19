@@ -46,7 +46,7 @@ function exactValue(kind: "company" | "investor", raw: string): string | null {
   return null;
 }
 
-function EntitySearch({
+export function EntitySearch({
   kind,
   date,
   onSelect,
@@ -201,7 +201,7 @@ function EntitySearch({
   );
 }
 
-function SelectedChip({
+export function SelectedChip({
   label,
   onRemove,
 }: {
