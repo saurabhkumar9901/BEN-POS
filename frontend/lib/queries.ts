@@ -838,3 +838,583 @@ export async function holdingsExplorer(f: HoldingsFilter): Promise<{ rows: Holdi
   });
   return { rows: outRows, total };
 }
+
+/* -------------------------------------------------------------------------- */
+/* Movements                                                                  */
+/* -------------------------------------------------------------------------- */
+
+export const MOVEMENT_STATUSES = [
+  "NEW",
+  "REENTERED",
+  "EXIT",
+  "ACCUMULATION",
+  "REDUCTION",
+  "UNCHANGED",
+] as const;
+export type MovementStatus = (typeof MOVEMENT_STATUSES)[number];
+
+export type MovementsCoverage = {
+  companies_from: number;
+  companies_to: number;
+  companies_both: number;
+};
+
+export type MovementPositionRow = {
+  from_date: string;
+  to_date: string;
+  investor_key: string;
+  holder: string | null;
+  isin: string;
+  company_name: string | null;
+  sector: string;
+  identity_confidence: string | null;
+  key_type: string | null;
+  prev_qty_raw: number | null;
+  cur_qty_raw: number | null;
+  prev_qty_adj: number | null;
+  cur_qty_adj: number | null;
+  delta_qty_adj: number | null;
+  delta_pct: number | null;
+  status: MovementStatus;
+  duration_days: number | null;
+  duration_snapshots: number | null;
+  reentry_count: number;
+  last_entry_date: string | null;
+  last_exit_date: string | null;
+  accum_streak: number;
+  reduce_streak: number;
+};
+
+export type RotationDirection = "exit" | "reduce" | "entry" | "increase";
+
+export type RotationCompany = {
+  isin: string;
+  company_name: string | null;
+  direction: RotationDirection;
+};
+
+export type MovementRotationRow = {
+  investor_key: string;
+  holder: string | null;
+  exits: number;
+  reductions: number;
+  entries: number;
+  increases: number;
+  activity_count: number;
+  companies: RotationCompany[];
+};
+
+export type MovementFilter = {
+  view?: "positions" | "rotation";
+  from?: string;
+  to?: string;
+  types?: string[];
+  q?: string;
+  isin?: string[];
+  sector?: string[];
+  minPct?: number;
+  minDelta?: number;
+  minDuration?: number;
+  maxDuration?: number;
+  minReentries?: number;
+  confidence?: string[];
+  keyType?: string[];
+  includeUnchanged?: boolean;
+  sort?: string;
+  dir?: string;
+  page?: number;
+  pageSize?: number;
+};
+
+export type MovementsResult = {
+  from: string | null;
+  to: string | null;
+  rows: (MovementPositionRow | MovementRotationRow)[];
+  total: number;
+  page: number;
+  pageSize: number;
+  coverage: MovementsCoverage;
+  needsHistory?: boolean;
+};
+
+export class MovementQueryError extends Error {
+  status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = "MovementQueryError";
+  }
+}
+
+function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d
+  );
+}
+
+export async function movementDates(): Promise<string[]> {
+  const rows = await query<{ benpos_date: string }>(
+    "SELECT DISTINCT benpos_date FROM holdings_snapshot ORDER BY benpos_date DESC",
+    600_000
+  );
+  return rows.map((r) => String(r.benpos_date));
+}
+
+const MOVEMENT_SORTS: Record<string, string> = {
+  delta: "ABS(delta_qty_adj)",
+  pct: "ABS(delta_pct)",
+  holder: "holder",
+  company: "company_name",
+  sector: "sector",
+  from: "prev_qty_raw",
+  to: "cur_qty_raw",
+  status: "status",
+  duration: "duration_days",
+  reentries: "reentry_count",
+};
+
+export async function movementsExplorer(f: MovementFilter): Promise<MovementsResult> {
+  const view = f.view === "rotation" ? "rotation" : "positions";
+  const pageSize = Math.min(100, Math.max(1, f.pageSize ?? 50));
+  const page = Math.max(1, f.page ?? 1);
+
+  const dates = await movementDates();
+  // Validate any explicitly requested date range before the history gate so
+  // malformed requests always get a 400.
+  if (f.from || f.to) {
+    if (!f.from || !f.to) {
+      throw new MovementQueryError("from and to must be provided together");
+    }
+    if (!isIsoDate(f.from) || !isIsoDate(f.to)) {
+      throw new MovementQueryError("invalid date");
+    }
+    if (f.from >= f.to) {
+      throw new MovementQueryError("from must be before to");
+    }
+  }
+  if (dates.length < 2) {
+    return {
+      from: null,
+      to: null,
+      rows: [],
+      total: 0,
+      page,
+      pageSize,
+      coverage: { companies_from: 0, companies_to: 0, companies_both: 0 },
+      needsHistory: true,
+    };
+  }
+
+  let from: string;
+  let to: string;
+  if (f.from || f.to) {
+    if (!f.from || !f.to) {
+      throw new MovementQueryError("from and to must be provided together");
+    }
+    if (!dates.includes(f.from) || !dates.includes(f.to)) {
+      throw new MovementQueryError("date is not in snapshot history");
+    }
+    from = f.from;
+    to = f.to;
+  } else {
+    from = dates[1];
+    to = dates[0];
+  }
+
+  const minPct = f.minPct ?? 5;
+  const minDelta = f.minDelta ?? 0;
+  if (!Number.isFinite(minPct) || minPct < 0) {
+    throw new MovementQueryError("minPct must be a non-negative number");
+  }
+  if (!Number.isFinite(minDelta) || minDelta < 0) {
+    throw new MovementQueryError("minDelta must be a non-negative number");
+  }
+  const minDuration = f.minDuration;
+  const maxDuration = f.maxDuration;
+  const minReentries = f.minReentries;
+  for (const [name, v] of [
+    ["minDuration", minDuration],
+    ["maxDuration", maxDuration],
+    ["minReentries", minReentries],
+  ] as const) {
+    if (v !== undefined && (!Number.isFinite(v) || v < 0)) {
+      throw new MovementQueryError(`${name} must be a non-negative number`);
+    }
+  }
+
+  const selected = (values?: string[]) =>
+    Array.from(new Set((values ?? []).map((v) => v.trim()).filter(Boolean)));
+  const types = selected(f.types).filter((v) =>
+    (MOVEMENT_STATUSES as readonly string[]).includes(v)
+  );
+  const isins = selected(f.isin);
+  const sectors = selected(f.sector);
+  const confidence = selected(f.confidence).filter((v) =>
+    ["high", "medium", "low"].includes(v)
+  );
+  const keyTypes = selected(f.keyType).filter((v) =>
+    ["pan", "acct", "name"].includes(v)
+  );
+
+  const includeUnchanged = Boolean(f.includeUnchanged);
+  const datesAsc = [...dates].sort();
+  const consecutive = datesAsc.indexOf(to) === datesAsc.indexOf(from) + 1;
+  // Precomputed pairs hold rows changed at the default 5% threshold. Stricter
+  // thresholds can reclassify those rows; looser thresholds or unchanged rows
+  // need the exact-date snapshot join.
+  const usePrecomputed =
+    consecutive &&
+    minPct >= 5 &&
+    (view === "rotation" ||
+      (!includeUnchanged && !types.includes("UNCHANGED")));
+
+  const fq = esc(from);
+  const tq = esc(to);
+  const pct = String(minPct);
+  const delta = String(minDelta);
+
+  const precomputedCte = `
+WITH src AS (
+  SELECT m.*, COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector
+  FROM holdings_movements m
+  LEFT JOIN company_meta cm ON cm.isin = m.isin
+  WHERE m.from_date = DATE '${fq}' AND m.to_date = DATE '${tq}'
+),
+reclassified AS (
+  SELECT src.*,
+         CASE
+           WHEN status IN ('NEW', 'REENTERED', 'EXIT') THEN status
+           WHEN prev_qty_adj > 0 AND cur_qty_adj > 0 THEN
+             CASE
+               WHEN cur_qty_adj > prev_qty_adj
+                    AND (cur_qty_adj - prev_qty_adj) * 100.0 / prev_qty_adj >= ${pct}
+                    AND (cur_qty_adj - prev_qty_adj) >= ${delta} THEN 'ACCUMULATION'
+               WHEN cur_qty_adj < prev_qty_adj
+                    AND (prev_qty_adj - cur_qty_adj) * 100.0 / prev_qty_adj >= ${pct}
+                    AND (prev_qty_adj - cur_qty_adj) >= ${delta} THEN 'REDUCTION'
+               ELSE 'UNCHANGED'
+             END
+           ELSE 'UNCHANGED'
+         END AS new_status
+  FROM src
+),
+classified AS (
+  SELECT from_date, to_date, investor_key, isin, company_name, holder,
+         identity_confidence, key_type, prev_qty_raw, cur_qty_raw,
+         prev_qty_adj, cur_qty_adj, new_status AS status,
+         CASE
+           WHEN new_status IN ('NEW', 'REENTERED') THEN cur_qty_adj
+           WHEN new_status = 'EXIT' THEN -COALESCE(prev_qty_adj, 0)
+           WHEN prev_qty_adj > 0 AND cur_qty_adj > 0 THEN cur_qty_adj - prev_qty_adj
+         END AS delta_qty_adj,
+         CASE
+           WHEN prev_qty_adj > 0 AND cur_qty_adj > 0
+             THEN (cur_qty_adj - prev_qty_adj) * 100.0 / prev_qty_adj
+         END AS delta_pct,
+         duration_days, duration_snapshots,
+         COALESCE(reentry_count, 0) AS reentry_count,
+         last_entry_date, last_exit_date,
+         COALESCE(accum_streak, 0) AS accum_streak,
+         COALESCE(reduce_streak, 0) AS reduce_streak,
+         sector
+  FROM reclassified
+)`;
+
+  const exactCte = `
+WITH both_companies AS (
+  SELECT DISTINCT f.isin
+  FROM holdings_snapshot f
+  JOIN (SELECT DISTINCT isin FROM holdings_snapshot WHERE benpos_date = DATE '${tq}') t
+    ON t.isin = f.isin
+  WHERE f.benpos_date = DATE '${fq}'
+),
+prev AS (
+  SELECT s.* FROM holdings_snapshot s
+  JOIN both_companies b USING (isin)
+  WHERE s.benpos_date = DATE '${fq}'
+),
+cur AS (
+  SELECT s.* FROM holdings_snapshot s
+  JOIN both_companies b USING (isin)
+  WHERE s.benpos_date = DATE '${tq}'
+),
+keys AS (
+  SELECT isin, investor_key FROM prev
+  UNION
+  SELECT isin, investor_key FROM cur
+),
+joined AS (
+  SELECT k.isin, k.investor_key,
+         p.qty_raw AS prev_qty_raw, p.qty_adj AS prev_qty_adj,
+         COALESCE(p.is_active, FALSE) AS prev_active,
+         p.duration_days AS prev_duration_days,
+         p.duration_snapshots AS prev_duration_snapshots,
+         p.reentry_count AS prev_reentry_count,
+         p.run_start_date AS prev_run_start_date,
+         c.qty_raw AS cur_qty_raw, c.qty_adj AS cur_qty_adj,
+         COALESCE(c.is_active, FALSE) AS cur_active,
+         c.duration_days AS cur_duration_days,
+         c.duration_snapshots AS cur_duration_snapshots,
+         c.reentry_count AS cur_reentry_count,
+         c.run_start_date AS cur_run_start_date,
+         c.last_exit_date AS cur_last_exit_date,
+         c.accum_streak AS cur_accum_streak,
+         c.reduce_streak AS cur_reduce_streak,
+         COALESCE(c.holder, p.holder) AS holder,
+         COALESCE(c.company_name, p.company_name) AS company_name,
+         COALESCE(c.identity_confidence, p.identity_confidence) AS identity_confidence,
+         COALESCE(c.key_type, p.key_type) AS key_type
+  FROM keys k
+  LEFT JOIN prev p ON p.isin = k.isin AND p.investor_key = k.investor_key
+  LEFT JOIN cur c ON c.isin = k.isin AND c.investor_key = k.investor_key
+),
+classified_raw AS (
+  SELECT DATE '${fq}' AS from_date,
+         DATE '${tq}' AS to_date,
+         investor_key, isin, company_name, holder, identity_confidence, key_type,
+         prev_qty_raw, cur_qty_raw, prev_qty_adj, cur_qty_adj,
+         CASE
+           WHEN prev_active AND NOT cur_active THEN 'EXIT'
+           WHEN NOT prev_active AND cur_active THEN
+             CASE WHEN COALESCE(cur_reentry_count, 0) > 0 THEN 'REENTERED' ELSE 'NEW' END
+           WHEN prev_active AND cur_active THEN
+             CASE
+               WHEN cur_qty_adj > prev_qty_adj
+                    AND (cur_qty_adj - prev_qty_adj) * 100.0 / NULLIF(prev_qty_adj, 0) >= ${pct}
+                    AND (cur_qty_adj - prev_qty_adj) >= ${delta} THEN 'ACCUMULATION'
+               WHEN cur_qty_adj < prev_qty_adj
+                    AND (prev_qty_adj - cur_qty_adj) * 100.0 / NULLIF(prev_qty_adj, 0) >= ${pct}
+                    AND (prev_qty_adj - cur_qty_adj) >= ${delta} THEN 'REDUCTION'
+               ELSE 'UNCHANGED'
+             END
+           ELSE 'UNCHANGED'
+         END AS status,
+         CASE
+           WHEN prev_active AND NOT cur_active THEN -COALESCE(prev_qty_adj, 0)
+           WHEN NOT prev_active AND cur_active THEN cur_qty_adj
+           WHEN prev_active AND cur_active THEN cur_qty_adj - prev_qty_adj
+         END AS delta_qty_adj,
+         CASE
+           WHEN prev_active AND cur_active AND prev_qty_adj > 0
+             THEN (cur_qty_adj - prev_qty_adj) * 100.0 / prev_qty_adj
+         END AS delta_pct,
+         CASE WHEN prev_active AND NOT cur_active
+              THEN prev_duration_days ELSE cur_duration_days END AS duration_days,
+         CASE WHEN prev_active AND NOT cur_active
+              THEN prev_duration_snapshots ELSE cur_duration_snapshots END AS duration_snapshots,
+         COALESCE(CASE WHEN prev_active AND NOT cur_active
+                       THEN prev_reentry_count ELSE cur_reentry_count END, 0) AS reentry_count,
+         CASE WHEN prev_active AND NOT cur_active
+              THEN prev_run_start_date ELSE cur_run_start_date END AS last_entry_date,
+         CASE WHEN prev_active AND NOT cur_active
+              THEN DATE '${tq}' ELSE cur_last_exit_date END AS last_exit_date,
+         CASE WHEN prev_active AND cur_active
+                   AND prev_qty_adj > 0 AND cur_qty_adj > prev_qty_adj
+                   AND (cur_qty_adj - prev_qty_adj) * 100.0 / prev_qty_adj >= ${pct}
+                   AND (cur_qty_adj - prev_qty_adj) >= ${delta}
+              THEN COALESCE(cur_accum_streak, 0) ELSE 0 END AS accum_streak,
+         CASE WHEN prev_active AND cur_active
+                   AND prev_qty_adj > 0 AND cur_qty_adj < prev_qty_adj
+                   AND (prev_qty_adj - cur_qty_adj) * 100.0 / prev_qty_adj >= ${pct}
+                   AND (prev_qty_adj - cur_qty_adj) >= ${delta}
+              THEN COALESCE(cur_reduce_streak, 0) ELSE 0 END AS reduce_streak
+  FROM joined
+),
+classified AS (
+  SELECT c.*, COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector
+  FROM classified_raw c
+  LEFT JOIN company_meta cm ON cm.isin = c.isin
+)`;
+
+  const cte = usePrecomputed ? precomputedCte : exactCte;
+
+  const where: string[] = [];
+  if (f.q?.trim()) {
+    const q = esc(f.q.trim());
+    where.push(`(holder ILIKE '%${q}%' OR investor_key = '${q}')`);
+  }
+  if (isins.length) {
+    where.push(`isin IN (${isins.map((v) => `'${esc(v)}'`).join(", ")})`);
+  }
+  if (sectors.length) {
+    where.push(`sector IN (${sectors.map((v) => `'${esc(v)}'`).join(", ")})`);
+  }
+  if (confidence.length) {
+    where.push(
+      `identity_confidence IN (${confidence.map((v) => `'${esc(v)}'`).join(", ")})`
+    );
+  }
+  if (keyTypes.length) {
+    where.push(`key_type IN (${keyTypes.map((v) => `'${esc(v)}'`).join(", ")})`);
+  }
+  if (minDuration !== undefined) {
+    where.push(`duration_days >= ${Math.floor(minDuration)}`);
+  }
+  if (maxDuration !== undefined) {
+    where.push(`duration_days <= ${Math.floor(maxDuration)}`);
+  }
+  if (minReentries !== undefined) {
+    where.push(`reentry_count >= ${Math.floor(minReentries)}`);
+  }
+
+  const coveragePromise = movementCoverage(from, to);
+
+  if (view === "rotation") {
+    const rotWhere = [...where, "status <> 'UNCHANGED'"];
+    const w = `WHERE ${rotWhere.join(" AND ")}`;
+    const sql =
+      cte +
+      `,
+changed AS (
+  SELECT * FROM classified ${w}
+),
+agg AS (
+  SELECT investor_key,
+         MAX(holder) AS holder,
+         COUNT(*) FILTER (WHERE status = 'EXIT') AS exits,
+         COUNT(*) FILTER (WHERE status = 'REDUCTION') AS reductions,
+         COUNT(*) FILTER (WHERE status IN ('NEW', 'REENTERED')) AS entries,
+         COUNT(*) FILTER (WHERE status = 'ACCUMULATION') AS increases,
+         COUNT(*) AS activity_count,
+         CAST(TO_JSON(LIST(STRUCT_PACK(
+           isin := isin,
+           company_name := company_name,
+           direction := CASE status
+             WHEN 'EXIT' THEN 'exit'
+             WHEN 'REDUCTION' THEN 'reduce'
+             WHEN 'ACCUMULATION' THEN 'increase'
+             ELSE 'entry'
+           END
+         ))) AS VARCHAR) AS companies
+  FROM changed
+  GROUP BY investor_key
+  HAVING COUNT(*) FILTER (WHERE status IN ('EXIT', 'REDUCTION')) > 0
+     AND COUNT(*) FILTER (WHERE status IN ('NEW', 'REENTERED', 'ACCUMULATION')) > 0
+)
+SELECT *, COUNT(*) OVER() AS _total
+FROM agg
+ORDER BY activity_count DESC, holder NULLS LAST, investor_key
+LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
+    const raw = await query<Record<string, unknown> & { _total?: unknown }>(sql, 600_000);
+    let total = raw.length ? Number(raw[0]._total ?? 0) : 0;
+    if (!raw.length && page > 1) {
+      const countSql =
+        cte +
+        `, changed AS (SELECT * FROM classified ${w}), agg AS (` +
+        `SELECT investor_key FROM changed GROUP BY investor_key ` +
+        `HAVING COUNT(*) FILTER (WHERE status IN ('EXIT', 'REDUCTION')) > 0 ` +
+        `AND COUNT(*) FILTER (WHERE status IN ('NEW', 'REENTERED', 'ACCUMULATION')) > 0) ` +
+        `SELECT COUNT(*) AS n FROM agg`;
+      total = (await query<{ n: number }>(countSql, 600_000))[0]?.n ?? 0;
+    }
+    const rows: MovementRotationRow[] = raw.map((r) => {
+      const row = { ...r };
+      delete row._total;
+      let parsed: unknown = row.companies;
+      if (typeof parsed === "string") {
+        try {
+          parsed = JSON.parse(parsed);
+        } catch {
+          parsed = [];
+        }
+      }
+      const companies: RotationCompany[] = Array.isArray(parsed)
+        ? parsed.map((c) => {
+            const o = c as Record<string, unknown>;
+            const direction = String(o.direction);
+            return {
+              isin: String(o.isin ?? ""),
+              company_name: o.company_name == null ? null : String(o.company_name),
+              direction: (
+                ["exit", "reduce", "entry", "increase"].includes(direction)
+                  ? direction
+                  : "entry"
+              ) as RotationDirection,
+            };
+          })
+        : [];
+      return {
+        investor_key: String(row.investor_key),
+        holder: row.holder == null ? null : String(row.holder),
+        exits: Number(row.exits ?? 0),
+        reductions: Number(row.reductions ?? 0),
+        entries: Number(row.entries ?? 0),
+        increases: Number(row.increases ?? 0),
+        activity_count: Number(row.activity_count ?? 0),
+        companies,
+      };
+    });
+    const coverage = await coveragePromise;
+    return { from, to, rows, total, page, pageSize, coverage };
+  }
+
+  if (!includeUnchanged && !types.includes("UNCHANGED")) {
+    where.push("status <> 'UNCHANGED'");
+  }
+  if (types.length) {
+    where.push(`status IN (${types.map((v) => `'${esc(v)}'`).join(", ")})`);
+  }
+  const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const sort = MOVEMENT_SORTS[f.sort ?? "delta"] ?? MOVEMENT_SORTS.delta;
+  const dir = f.dir === "asc" ? "ASC" : "DESC";
+  const sql =
+    cte +
+    `
+SELECT from_date, to_date, investor_key, isin, company_name, holder, sector,
+       identity_confidence, key_type, prev_qty_raw, cur_qty_raw,
+       prev_qty_adj, cur_qty_adj, delta_qty_adj, delta_pct, status,
+       duration_days, duration_snapshots, reentry_count,
+       last_entry_date, last_exit_date, accum_streak, reduce_streak,
+       COUNT(*) OVER() AS _total
+FROM classified ${w}
+ORDER BY ${sort} ${dir} NULLS LAST, investor_key, isin
+LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
+  const raw = await query<Record<string, unknown> & { _total?: unknown }>(sql, 600_000);
+  let total = raw.length ? Number(raw[0]._total ?? 0) : 0;
+  if (!raw.length && page > 1) {
+    total =
+      (await query<{ n: number }>(
+        cte + `SELECT COUNT(*) AS n FROM classified ${w}`,
+        600_000
+      ))[0]?.n ?? 0;
+  }
+  const rows: MovementPositionRow[] = raw.map((r) => {
+    const row = { ...r };
+    delete row._total;
+    return row as unknown as MovementPositionRow;
+  });
+  const coverage = await coveragePromise;
+  return { from, to, rows, total, page, pageSize, coverage };
+}
+
+async function movementCoverage(from: string, to: string): Promise<MovementsCoverage> {
+  const fq = esc(from);
+  const tq = esc(to);
+  const rows = await query<{
+    companies_from: number;
+    companies_to: number;
+    companies_both: number;
+  }>(
+    `SELECT
+       COUNT(*) FILTER (WHERE has_from) AS companies_from,
+       COUNT(*) FILTER (WHERE has_to) AS companies_to,
+       COUNT(*) FILTER (WHERE has_from AND has_to) AS companies_both
+     FROM (
+       SELECT isin,
+              MAX(CASE WHEN benpos_date = DATE '${fq}' THEN 1 ELSE 0 END) AS has_from,
+              MAX(CASE WHEN benpos_date = DATE '${tq}' THEN 1 ELSE 0 END) AS has_to
+       FROM holdings_snapshot
+       WHERE benpos_date IN (DATE '${fq}', DATE '${tq}')
+       GROUP BY isin
+     ) x`,
+    600_000
+  );
+  const r = rows[0];
+  return {
+    companies_from: Number(r?.companies_from ?? 0),
+    companies_to: Number(r?.companies_to ?? 0),
+    companies_both: Number(r?.companies_both ?? 0),
+  };
+}

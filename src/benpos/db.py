@@ -16,6 +16,7 @@ import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .movements import build_movements
 from .states import norm_sql
 
 DB_NAME = "benpos.duckdb"
@@ -256,11 +257,12 @@ def connect(out_root: str, *, wait: int = 0):
 
 def build_db(out_root: str, ca_path: str | None = None,
              company_map: str | None = None, wait: int = 0,
-             motherduck: str | None = None) -> str:
+             motherduck: str | None = None, force: bool = False) -> str:
     """(Re)create views + refresh company_stats (+ CA tables when --ca given).
 
     wait>0: retry the writer lock instead of dying (see connect()).
     motherduck=<db>: after the local build, dual-write query tables to md.
+    force: rebuild every movement snapshot/pair instead of incremental.
     """
     import duckdb  # noqa: F401  (ensures dependency present)
 
@@ -456,6 +458,7 @@ def build_db(out_root: str, ca_path: str | None = None,
                 "CREATE OR REPLACE VIEW holdings_screener AS "
                 f"SELECT * FROM read_parquet('{abs_root}/holdings_screener.parquet')"
             )
+        build_movements(con, root, force=force)
         con.execute(
             "CREATE OR REPLACE TABLE overview_stats AS "
             "SELECT (SELECT COUNT(*) FROM holdings_display) AS positions, "

@@ -91,13 +91,13 @@ def cmd_ingest(args: argparse.Namespace) -> None:
     if ca_path:
         print(f"ingest: corporate actions <- {ca_path}")
     path = build_db(args.output, ca_path=ca_path, company_map=args.company_map,
-                    wait=args.wait, motherduck=args.motherduck)
+                    wait=args.wait, motherduck=args.motherduck, force=args.force)
     print(f"ingest: built {path}")
 
 
 def cmd_build_db(args: argparse.Namespace) -> None:
     path = build_db(args.output, ca_path=args.ca, company_map=args.company_map,
-                    wait=args.wait, motherduck=args.motherduck)
+                    wait=args.wait, motherduck=args.motherduck, force=args.force)
     print(f"built {path}")
 
 
@@ -146,6 +146,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="seconds to keep retrying the writer lock (e.g. 120)")
     pb.add_argument("--motherduck", nargs="?", const="benpos", default=None,
                     help="dual-write query tables to MotherDuck db (needs MOTHERDUCK_TOKEN)")
+    pb.add_argument("--force", action="store_true",
+                    help="rebuild all movement snapshots and pairs")
     pb.set_defaults(func=cmd_build_db)
     ps = sub.add_parser("stats", help="print a company snapshot + top holders")
     ps.add_argument("--output", required=True)

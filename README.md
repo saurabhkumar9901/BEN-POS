@@ -25,6 +25,15 @@ BENPOS files into partitioned Parquet. Pandas + Numpy (+ PyArrow for Parquet).
 - `processed/company_stats.csv`, `ca_events.csv`, `ca_snapshot_factors.csv` —
   flat exports refreshed by every `build-db`, so file-less readers never touch
   the `.duckdb` file and rebuilds can't collide with browsing
+- `processed/holdings_snapshot/benpos_date=YYYY-MM-DD/data.parquet` — one row
+  per `investor_key + isin + date` with raw/CA-adjusted qty, run start,
+  duration, re-entry count and streaks; powers any-date comparison
+- `processed/holdings_movements/from_date=.../to_date=.../` — per consecutive
+  observed company pair: `movements.parquet` (changed rows only),
+  `company_summary.parquet` (company-level summary, built for the follow-up
+  `/companies` work), `rotation.parquet` (investor observed rotation). Incremental:
+  only missing pairs and pairs whose `to_date` was rebuilt; `build-db --force`
+  rebuilds all
 
 ## Run
 
@@ -36,8 +45,10 @@ python -m benpos --input data --output processed
 # with company names + CSV output alongside Parquet:
 python -m benpos process --input data --output processed --company-map company_map.csv --emit both
 # --emit parquet (default) | csv | both ;  --force reprocesses files already in _manifest.csv
-# build query layer (views + company_stats):
+# build query layer (views + company_stats + movement snapshots/pairs):
 python -m benpos build-db --output processed
+# rebuild every movement snapshot and pair from scratch:
+python -m benpos build-db --output processed --force
 # if the desk is open in a browser, the writer backs off instead of dying:
 python -m benpos build-db --output processed --wait 120
 # one-shot for the scheduler: parse, then rebuild the db only if a drop was new
@@ -74,12 +85,16 @@ profile + portfolio), `/leaders` (portfolio-breadth ranking),
 `/holdings` (investor-company screener: search, multi-select company/sector/
 state/depository/validation/confidence/key-type, qty + breadth ranges, latest
 snapshot, aggregated per `investor_key + isin`),
+`/movements` (Positions + Rotation tabs: date-pair comparison on CA-adjusted
+qty, entries/exits/re-entry, duration, streaks, material-change thresholds,
+include-unchanged toggle, observed portfolio rotation),
 `/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
 **Ingest now** button with a live log — drops arrive by copying into `data/`,
 not through the browser).
 API: `/api/companies`, `/api/companies/[isin]` (+ `/holders`),
 `/api/shareholders/search?q=`, `/api/shareholders/[key]` (+ `/positions`),
-`/api/leaders`, `/api/holdings`, `/api/ingestion/archive`, `/api/ingestion/ingest`.
+`/api/leaders`, `/api/holdings`, `/api/movements`, `/api/ingestion/archive`,
+`/api/ingestion/ingest`.
 UI reads `holdings_display`
 (real holder names; PAN / account / phone / email suppressed to
 presence-flags and masked suffixes) plus `position_detail`
@@ -160,3 +175,18 @@ server + laptop + Actions), `MD_DATABASE` (all three).
   (`adjusted_qty`; bonus `(a+b)/b`, split `old/new`, rights recorded-not-adjusted)
 - BRD Sec 12 complete: validation, DuckDB, PII masking, identity confidence,
   corporate actions
+- Movements: presence/absence defines entries/exits (`NEW` first ever vs
+  `REENTERED` after ≥1 absent observed snapshot); classification on
+  `adjusted_qty`; material change default ±5% and `minDelta` with AND
+  semantics (entries/exits ignore thresholds); changed rows stored, unchanged
+  toggled via exact-date snapshot join; duration = days + snapshots since run
+  start; rotation = observed exit/reduction + entry/increase in the same pair
+  (no fund-flow or causal claim); per-company consecutive observed pairs avoid
+  false exits when a company is absent from a weekly drop; positions exclude
+  companies not present in both selected snapshots
+- MotherDuck sync: existing table sync unchanged; movement snapshot dates and
+  pairs upload as their own remote tables (`holdings_snapshot_*`,
+  `holdings_movements_*`, `holdings_company_movements_*`,
+  `holdings_rotation_*`) with `holdings_snapshot` / `holdings_movements` /
+  `holdings_company_movements` / `holdings_rotation` union views; only new
+  pairs upload unless the local CA factor signature changed

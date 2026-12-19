@@ -67,6 +67,58 @@ def _exists(con, name: str) -> bool:
         return False
 
 
+def _local_snapshot_dates(root: Path) -> list[str]:
+    snap = root / "holdings_snapshot"
+    if not snap.exists():
+        return []
+    return sorted(
+        d.name.split("=", 1)[1]
+        for d in snap.glob("benpos_date=*")
+        if (d / "data.parquet").exists()
+    )
+
+
+def _local_pairs(root: Path) -> list[tuple[str, str]]:
+    mov = root / "holdings_movements"
+    if not mov.exists():
+        return []
+    pairs: list[tuple[str, str]] = []
+    for from_dir in mov.glob("from_date=*"):
+        f_date = from_dir.name.split("=", 1)[1]
+        for to_dir in from_dir.glob("to_date=*"):
+            t_date = to_dir.name.split("=", 1)[1]
+            if (to_dir / "movements.parquet").exists():
+                pairs.append((f_date, t_date))
+    return sorted(pairs)
+
+
+def _remote_table_names(con) -> set[str]:
+    try:
+        rows = con.execute(
+            "SELECT table_name FROM duckdb_tables() "
+            "WHERE database_name = 'md' AND schema_name = 'main'"
+        ).fetchall()
+    except Exception:
+        rows = con.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_catalog = 'md' AND table_schema = 'main'"
+        ).fetchall()
+    return {str(r[0]) for r in rows}
+
+
+def _empty_remote_view(name: str, columns: list[tuple[str, str]]) -> str:
+    cols = ", ".join(f"CAST(NULL AS {typ}) AS {col}" for col, typ in columns)
+    return f"CREATE OR REPLACE VIEW md.main.{name} AS SELECT {cols} WHERE FALSE"
+
+
+def _union_remote_view(name: str, tables: list[str],
+                       columns: list[tuple[str, str]]) -> str:
+    if not tables:
+        return _empty_remote_view(name, columns)
+    body = " UNION ALL ".join(f"SELECT * FROM md.main.{t}" for t in tables)
+    return f"CREATE OR REPLACE VIEW md.main.{name} AS {body}"
+
+
 def _logger(out_root: str, verbose: bool, log_file: str | None) -> logging.Logger:
     """Console + optional file logger. Bare --log-file writes processed/sync_<utc>.log."""
     if log_file not in (None, "", "-"):
@@ -135,6 +187,123 @@ def sync_motherduck(out_root: str, database: str = "benpos",
             con.execute(f"CREATE OR REPLACE VIEW md.main.{name} AS {sql}")
         counts["_views"] = sorted(MD_VIEWS)
         log.debug("recreated views: %s", ", ".join(sorted(MD_VIEWS)))
+
+        # Movements: one remote table per snapshot date and per movement pair,
+        # plus union views with the same names the frontend already queries.
+        # Existing remote tables are left alone unless CA factors changed.
+        from .movements import (
+            COMPANY_MOVEMENT_COLUMNS,
+            MOVEMENT_COLUMNS,
+            ROTATION_COLUMNS,
+            SNAPSHOT_COLUMNS,
+        )
+
+        snap_dates = _local_snapshot_dates(root)
+        pairs = _local_pairs(root)
+        if snap_dates or pairs:
+            remote_tables = _remote_table_names(con)
+            try:
+                local_sig = (root / "holdings_snapshot" / "_ca_sig.txt").read_text(
+                    encoding="utf-8"
+                ).strip()
+            except OSError:
+                local_sig = ""
+            remote_sig = None
+            if "_movements_sync" in remote_tables:
+                try:
+                    row = con.execute(
+                        "SELECT ca_sig FROM md.main._movements_sync LIMIT 1"
+                    ).fetchone()
+                    remote_sig = str(row[0]) if row and row[0] is not None else None
+                except Exception:
+                    remote_sig = None
+            refresh_all = remote_sig != local_sig
+            abs_root = root.resolve().as_posix()
+
+            snap_tables: list[str] = []
+            for d in snap_dates:
+                key = d.replace("-", "")
+                tbl = f"holdings_snapshot_{key}"
+                snap_tables.append(tbl)
+                if not refresh_all and tbl in remote_tables:
+                    continue
+                log.info("syncing %s ...", tbl)
+                src = f"{abs_root}/holdings_snapshot/benpos_date={d}/data.parquet"
+                con.execute(
+                    f"CREATE OR REPLACE TABLE md.main.{tbl} AS "
+                    f"SELECT * FROM read_parquet('{src}')"
+                )
+                n = con.execute(f"SELECT COUNT(*) FROM md.main.{tbl}").fetchone()[0]
+                counts[tbl] = n
+                total_rows += n if isinstance(n, int) else 0
+                remote_tables.add(tbl)
+
+            mov_tables: list[str] = []
+            comp_tables: list[str] = []
+            rot_tables: list[str] = []
+            for from_date, to_date in pairs:
+                pair_key = (
+                    f"{from_date.replace('-', '')}_{to_date.replace('-', '')}"
+                )
+                m_tbl = f"holdings_movements_{pair_key}"
+                c_tbl = f"holdings_company_movements_{pair_key}"
+                r_tbl = f"holdings_rotation_{pair_key}"
+                mov_tables.append(m_tbl)
+                comp_tables.append(c_tbl)
+                rot_tables.append(r_tbl)
+                if (
+                    not refresh_all
+                    and m_tbl in remote_tables
+                    and c_tbl in remote_tables
+                    and r_tbl in remote_tables
+                ):
+                    continue
+                pair_dir = (
+                    f"{abs_root}/holdings_movements/"
+                    f"from_date={from_date}/to_date={to_date}"
+                )
+                for tbl, fname in (
+                    (m_tbl, "movements.parquet"),
+                    (c_tbl, "company_summary.parquet"),
+                    (r_tbl, "rotation.parquet"),
+                ):
+                    log.info("syncing %s ...", tbl)
+                    con.execute(
+                        f"CREATE OR REPLACE TABLE md.main.{tbl} AS "
+                        f"SELECT * FROM read_parquet('{pair_dir}/{fname}')"
+                    )
+                    n = con.execute(
+                        f"SELECT COUNT(*) FROM md.main.{tbl}"
+                    ).fetchone()[0]
+                    counts[tbl] = n
+                    total_rows += n if isinstance(n, int) else 0
+                    remote_tables.add(tbl)
+
+            con.execute(
+                _union_remote_view("holdings_snapshot", snap_tables, SNAPSHOT_COLUMNS)
+            )
+            con.execute(
+                _union_remote_view("holdings_movements", mov_tables, MOVEMENT_COLUMNS)
+            )
+            con.execute(
+                _union_remote_view(
+                    "holdings_company_movements", comp_tables, COMPANY_MOVEMENT_COLUMNS
+                )
+            )
+            con.execute(
+                _union_remote_view("holdings_rotation", rot_tables, ROTATION_COLUMNS)
+            )
+            con.execute(
+                "CREATE OR REPLACE TABLE md.main._movements_sync AS "
+                "SELECT ? AS ca_sig, ? AS synced_at",
+                [local_sig, datetime.now(timezone.utc).isoformat(timespec="seconds")],
+            )
+            counts["_movement_views"] = [
+                "holdings_snapshot",
+                "holdings_movements",
+                "holdings_company_movements",
+                "holdings_rotation",
+            ]
         log.info("done: %s rows in %.1fs", f"{total_rows:,}", time.perf_counter() - t_all)
         return counts
     finally:

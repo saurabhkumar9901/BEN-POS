@@ -22,6 +22,133 @@ function has(rel: string): boolean {
   }
 }
 
+function hasSnapshotFiles(): boolean {
+  const base = path.join(process.cwd(), "..", "processed", "holdings_snapshot");
+  try {
+    for (const d of fs.readdirSync(base, { withFileTypes: true })) {
+      if (
+        d.isDirectory() &&
+        d.name.startsWith("benpos_date=") &&
+        fs.existsSync(path.join(base, d.name, "data.parquet"))
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    /* not built yet */
+  }
+  return false;
+}
+
+function hasMovementFiles(fname: string): boolean {
+  const base = path.join(process.cwd(), "..", "processed", "holdings_movements");
+  try {
+    for (const fd of fs.readdirSync(base, { withFileTypes: true })) {
+      if (!fd.isDirectory() || !fd.name.startsWith("from_date=")) continue;
+      const fdir = path.join(base, fd.name);
+      for (const td of fs.readdirSync(fdir, { withFileTypes: true })) {
+        if (
+          td.isDirectory() &&
+          td.name.startsWith("to_date=") &&
+          fs.existsSync(path.join(fdir, td.name, fname))
+        ) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    /* not built yet */
+  }
+  return false;
+}
+
+const SNAPSHOT_COLUMNS: [string, string][] = [
+  ["benpos_date", "DATE"],
+  ["investor_key", "VARCHAR"],
+  ["isin", "VARCHAR"],
+  ["company_name", "VARCHAR"],
+  ["holder", "VARCHAR"],
+  ["identity_confidence", "VARCHAR"],
+  ["key_type", "VARCHAR"],
+  ["qty_raw", "BIGINT"],
+  ["qty_adj", "DOUBLE"],
+  ["is_active", "BOOLEAN"],
+  ["run_start_date", "DATE"],
+  ["duration_days", "BIGINT"],
+  ["duration_snapshots", "BIGINT"],
+  ["reentry_count", "BIGINT"],
+  ["last_exit_date", "DATE"],
+  ["accum_streak", "BIGINT"],
+  ["reduce_streak", "BIGINT"],
+  ["status_default", "VARCHAR"],
+  ["delta_qty_adj", "DOUBLE"],
+  ["delta_pct", "DOUBLE"],
+];
+
+const MOVEMENT_COLUMNS: [string, string][] = [
+  ["from_date", "DATE"],
+  ["to_date", "DATE"],
+  ["investor_key", "VARCHAR"],
+  ["isin", "VARCHAR"],
+  ["company_name", "VARCHAR"],
+  ["holder", "VARCHAR"],
+  ["identity_confidence", "VARCHAR"],
+  ["key_type", "VARCHAR"],
+  ["prev_qty_raw", "BIGINT"],
+  ["cur_qty_raw", "BIGINT"],
+  ["prev_qty_adj", "DOUBLE"],
+  ["cur_qty_adj", "DOUBLE"],
+  ["delta_qty_adj", "DOUBLE"],
+  ["delta_pct", "DOUBLE"],
+  ["status", "VARCHAR"],
+  ["duration_days", "BIGINT"],
+  ["duration_snapshots", "BIGINT"],
+  ["reentry_count", "BIGINT"],
+  ["last_entry_date", "DATE"],
+  ["last_exit_date", "DATE"],
+  ["accum_streak", "BIGINT"],
+  ["reduce_streak", "BIGINT"],
+];
+
+const COMPANY_MOVEMENT_COLUMNS: [string, string][] = [
+  ["from_date", "DATE"],
+  ["to_date", "DATE"],
+  ["isin", "VARCHAR"],
+  ["company_name", "VARCHAR"],
+  ["holders_from", "BIGINT"],
+  ["holders_to", "BIGINT"],
+  ["entries", "BIGINT"],
+  ["exits", "BIGINT"],
+  ["accumulators", "BIGINT"],
+  ["reducers", "BIGINT"],
+  ["unchanged", "BIGINT"],
+  ["net_holders", "BIGINT"],
+  ["qty_from_adj", "DOUBLE"],
+  ["qty_to_adj", "DOUBLE"],
+  ["qty_delta_adj", "DOUBLE"],
+  ["qty_delta_pct", "DOUBLE"],
+];
+
+const ROTATION_COLUMNS: [string, string][] = [
+  ["from_date", "DATE"],
+  ["to_date", "DATE"],
+  ["investor_key", "VARCHAR"],
+  ["holder", "VARCHAR"],
+  ["exits", "BIGINT"],
+  ["reductions", "BIGINT"],
+  ["entries", "BIGINT"],
+  ["increases", "BIGINT"],
+  ["activity_count", "BIGINT"],
+  ["companies", "VARCHAR"],
+];
+
+function emptyView(name: string, cols: [string, string][]): string {
+  const body = cols
+    .map(([col, typ]) => `CAST(NULL AS ${typ}) AS ${col}`)
+    .join(", ");
+  return `CREATE OR REPLACE VIEW ${name} AS SELECT ${body} WHERE FALSE`;
+}
+
 type Probe = { uni: boolean; safe: boolean; fullNsdl: boolean; fullCdsl: boolean };
 let probeCache: Probe | null = null;
 let stmtsCache: string[] | null = null;
@@ -149,6 +276,34 @@ export function viewStatements(): string[] {
     stmts.push(
       `CREATE OR REPLACE VIEW holdings_screener AS SELECT * FROM read_parquet('${root}/holdings_screener.parquet')`
     );
+  }
+  if (hasSnapshotFiles()) {
+    stmts.push(
+      `CREATE OR REPLACE VIEW holdings_snapshot AS SELECT * FROM read_parquet('${root}/holdings_snapshot/benpos_date=*/data.parquet', hive_partitioning = false)`
+    );
+  } else {
+    stmts.push(emptyView("holdings_snapshot", SNAPSHOT_COLUMNS));
+  }
+  if (hasMovementFiles("movements.parquet")) {
+    stmts.push(
+      `CREATE OR REPLACE VIEW holdings_movements AS SELECT * FROM read_parquet('${root}/holdings_movements/from_date=*/to_date=*/movements.parquet', hive_partitioning = false)`
+    );
+  } else {
+    stmts.push(emptyView("holdings_movements", MOVEMENT_COLUMNS));
+  }
+  if (hasMovementFiles("company_summary.parquet")) {
+    stmts.push(
+      `CREATE OR REPLACE VIEW holdings_company_movements AS SELECT * FROM read_parquet('${root}/holdings_movements/from_date=*/to_date=*/company_summary.parquet', hive_partitioning = false)`
+    );
+  } else {
+    stmts.push(emptyView("holdings_company_movements", COMPANY_MOVEMENT_COLUMNS));
+  }
+  if (hasMovementFiles("rotation.parquet")) {
+    stmts.push(
+      `CREATE OR REPLACE VIEW holdings_rotation AS SELECT * FROM read_parquet('${root}/holdings_movements/from_date=*/to_date=*/rotation.parquet', hive_partitioning = false)`
+    );
+  } else {
+    stmts.push(emptyView("holdings_rotation", ROTATION_COLUMNS));
   }
   if (has("company_meta.csv")) {
     stmts.push(
