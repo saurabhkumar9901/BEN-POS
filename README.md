@@ -122,6 +122,11 @@ not observed on the latest date with last observed date and exit flag when obser
 on the previous snapshot, and latest-date signals as separate alert badges;
 single-snapshot datasets show current status and explanatory no-prior-snapshot
 states),
+`/feed` (Intelligence Feed: ranked weekly importance feed across the full
+universe using consecutive observed snapshot pairs only, mixed company/investor
+cards with transparent 0–100 factor breakdowns, Top 5 strip, kind/signal
+type/severity/search filters, and pagination; single-snapshot datasets show an
+explanatory empty state and leave latest-date signals on `/signals`),
 `/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
 **Ingest now** button with a live log — drops arrive by copying into `data/`,
 not through the browser).
@@ -143,6 +148,8 @@ filters `date`, `from`, `to`, `company`, `investor`, `q`, `change`, `sort`,
 POST/PATCH/DELETE action-based mutations `add-company`, `remove-company`,
 `add-investor`, `remove-investor`, `create-group`, `rename-group`,
 `delete-group`, `add-group-member`, `remove-group-member`),
+`/api/feed` (single GET endpoint; filters `from`, `to`, `kind`, `type`,
+`severity`, `q`, `page`, `pageSize`),
 `/api/ingestion/archive`, `/api/ingestion/ingest`.
 UI reads `holdings_display`
 (real holder names; PAN / account / phone / email suppressed to
@@ -322,6 +329,25 @@ server + laptop + Actions), `MD_DATABASE` (all three).
   quantities are not summed across securities as portfolio value. Single-snapshot
   datasets show current status plus explanatory limited-history/no-prior-snapshot
   states; absence and empty states never fabricate changes.
+- Intelligence Feed: on-demand ranking over consecutive observed snapshot pairs
+  only (default latest pair, selectable observed pairs; actual comparison dates
+  and gap shown, never interpolated). Companies are ranked only when observed on
+  both selected snapshots with comparable `company_ownership` rows; investors are
+  ranked from `holdings_movements` rows for the pair plus latest-date
+  `investor_signals`. Signals use each type's default window (12w company
+  anomaly/entry/exit clusters and investor activity spike, 4w emerging ownership
+  cluster, persistent accumulator/reducer with streak ≥4), latest `to` date only.
+  Transparent 0–100 composite: company = signals 40% (high 100 / medium 70 /
+  low 40 + 10 per extra signal, cap 100), movement breadth 25% (material
+  quantity moves |Δ%| ≥ 10 at 25, entries/exits 10, non-material moves 5, cap
+  100), holder-base shift 15%, quantity shift 10%, concentration shift 10%;
+  investor = signals 40%, activity breadth 35% (entries/exits 15, increases/
+  reductions 8, cap 100), materiality 25% (material moves 25 + min(100,
+  max |Δ%|), cap 100). Ties break by score, signal count, material changes,
+  activity/changed-holder count, then name/key. Every entity with score > 0 is
+  ranked and paginated 25/page; kind, signal type/severity (any matching signal),
+  and text filters; unfiltered Top 5 strip. Single-snapshot datasets show an
+  explanatory empty state; no zero-filled deltas or fabricated exits.
 - MotherDuck sync: existing table sync unchanged; movement snapshot dates and
   pairs upload as their own remote tables (`holdings_snapshot_*`,
   `holdings_movements_*`, `holdings_company_movements_*`,
