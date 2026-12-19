@@ -75,7 +75,15 @@ async function CompanyContent({
             <span className="font-mono text-sm font-normal text-muted">{stats.isin}</span>
           </h1>
         </div>
-        <DateSelect dates={dates} value={date} />
+        <div className="flex items-center gap-2">
+          <Link
+            href={`/ownership?date=${date}&tab=company&company=${isin}`}
+            className="inline-flex h-9 items-center border-2 border-ink bg-panel px-3 font-mono text-[10px] font-extrabold uppercase hover:bg-lime"
+          >
+            Ownership →
+          </Link>
+          <DateSelect dates={dates} value={date} />
+        </div>
       </div>
 
       <QualityStrip

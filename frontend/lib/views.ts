@@ -85,6 +85,41 @@ const SNAPSHOT_COLUMNS: [string, string][] = [
   ["delta_pct", "DOUBLE"],
 ];
 
+const OWNERSHIP_COLUMNS: [string, string][] = [
+  ["benpos_date", "DATE"],
+  ["isin", "VARCHAR"],
+  ["company_name", "VARCHAR"],
+  ["active_holder_count", "BIGINT"],
+  ["total_qty_adj", "DOUBLE"],
+  ["top10_qty", "DOUBLE"],
+  ["top10_pct", "DOUBLE"],
+  ["top25_qty", "DOUBLE"],
+  ["top25_pct", "DOUBLE"],
+  ["top50_qty", "DOUBLE"],
+  ["top50_pct", "DOUBLE"],
+  ["top100_qty", "DOUBLE"],
+  ["top100_pct", "DOUBLE"],
+  ["hhi", "DOUBLE"],
+  ["gini", "DOUBLE"],
+  ["p10_qty", "DOUBLE"],
+  ["p25_qty", "DOUBLE"],
+  ["p50_qty", "DOUBLE"],
+  ["p75_qty", "DOUBLE"],
+  ["p90_qty", "DOUBLE"],
+  ["p95_qty", "DOUBLE"],
+  ["p99_qty", "DOUBLE"],
+  ["lt4_holders", "BIGINT"],
+  ["lt4_qty", "DOUBLE"],
+  ["lt12_holders", "BIGINT"],
+  ["lt12_qty", "DOUBLE"],
+  ["lt26_holders", "BIGINT"],
+  ["lt26_qty", "DOUBLE"],
+  ["lt52_holders", "BIGINT"],
+  ["lt52_qty", "DOUBLE"],
+  ["prior_entries", "BIGINT"],
+  ["prior_exits", "BIGINT"],
+];
+
 const MOVEMENT_COLUMNS: [string, string][] = [
   ["from_date", "DATE"],
   ["to_date", "DATE"],
@@ -271,6 +306,13 @@ export function viewStatements(): string[] {
         `CAST(NULL AS DATE) AS benpos_date, CAST(NULL AS VARCHAR) AS isin, ` +
         `CAST(NULL AS VARCHAR) AS behaviour WHERE FALSE`
     );
+  }
+  if (has("company_ownership.parquet")) {
+    stmts.push(
+      `CREATE OR REPLACE VIEW company_ownership AS SELECT * FROM read_parquet('${root}/company_ownership.parquet')`
+    );
+  } else {
+    stmts.push(emptyView("company_ownership", OWNERSHIP_COLUMNS));
   }
   if (has("holdings_screener.parquet")) {
     stmts.push(

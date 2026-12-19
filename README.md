@@ -22,9 +22,10 @@ BENPOS files into partitioned Parquet. Pandas + Numpy (+ PyArrow for Parquet).
 - `processed/benpos.duckdb` — query layer for the Python CLI (`stats` command):
   `holdings` / `holdings_safe` / `holdings_display` / `position_detail` views,
   `manifest` / `file_validation` views, `company_stats` table
-- `processed/company_stats.csv`, `ca_events.csv`, `ca_snapshot_factors.csv` —
-  flat exports refreshed by every `build-db`, so file-less readers never touch
-  the `.duckdb` file and rebuilds can't collide with browsing
+- `processed/company_stats.csv`, `company_ownership.parquet`, `ca_events.csv`,
+  `ca_snapshot_factors.csv` — flat exports refreshed by every `build-db`, so
+  file-less readers never touch the `.duckdb` file and rebuilds can't collide
+  with browsing
 - `processed/holdings_snapshot/benpos_date=YYYY-MM-DD/data.parquet` — one row
   per `investor_key + isin + date` with raw/CA-adjusted qty, run start,
   duration, re-entry count and streaks; powers any-date comparison
@@ -92,6 +93,11 @@ include-unchanged toggle, observed portfolio rotation),
 similar companies, common holders for 2–10 companies, breadth screen, similar
 investors, bounded seed-based clusters, and a 1–2 hop investor-company graph
 with click-to-expand),
+`/ownership` (Universe / Company tabs: active-holder concentration HHI/Gini,
+top-10/25/50/100 shares, holder-quantity percentiles, broadening/consolidation
+vs a prior observed snapshot, endpoint churn, 4/12/26/52-week retention
+cohorts, long-term holder mix, and depository-mix history; confidence and
+key-type filters constrain every calculation),
 `/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
 **Ingest now** button with a live log — drops arrive by copying into `data/`,
 not through the browser).
@@ -99,6 +105,8 @@ API: `/api/companies`, `/api/companies/[isin]` (+ `/holders`),
 `/api/shareholders/search?q=`, `/api/shareholders/[key]` (+ `/positions`),
 `/api/leaders`, `/api/holdings`, `/api/movements`, `/api/networks` (single GET
 endpoint with `view=overlap|similar|common|breadth|investor-similar|company-clusters|shareholder-clusters|graph|graph-expand|company-search|investor-search`),
+`/api/ownership` (single GET endpoint with
+`view=universe|company|company-search`),
 `/api/ingestion/archive`, `/api/ingestion/ingest`.
 UI reads `holdings_display`
 (real holder names; PAN / account / phone / email suppressed to
@@ -199,6 +207,27 @@ server + laptop + Actions), `MD_DATABASE` (all three).
   (caps 80 nodes / 150 edges, up to 12 neighbors per expansion) rendered with
   custom SVG/HTML and observed holdings only — no coordination, capital-flow or
   causal inference
+- Ownership: precomputed `company_ownership` table/parquet per `(benpos_date,
+  isin)` from `holdings_snapshot` active rows only (`is_active`, `qty_adj > 0`,
+  CA-adjusted); HHI = `SUM(share²) × 10,000`, Gini over active holder `qty_adj`
+  (0–1), holder-quantity percentiles p10–p99, top-10/25/50/100 shares, and
+  long-term mix (`duration_snapshots ≥ 4/12/26/52` observed weekly snapshots;
+  holder and qty shares + bands, no composite stability score). Temporal
+  analysis uses each company's observed snapshot sequence: baseline = nearest
+  observed snapshot at or before `date − N weeks` (1/4/12/26/52 presets);
+  broadening = holder Δ ≥ +5% and top-10 Δ ≤ 0pp, consolidation = top-10 Δ ≥
+  +1pp and holder Δ ≤ +5%, otherwise neutral (raw deltas always shown). Churn
+  compares endpoint active sets (entries = active at end not start, exits =
+  active at start not end; churn = (entries + exits) ÷ starting; endpoint
+  retention = 1 − exits ÷ starting). Retention cohorts = non-empty entry
+  snapshots (entries vs the previous observed snapshot; NEW + REENTERED split),
+  retained if still active in the same continuous run (`run_start_date = t`) at
+  the first observed snapshot on or after `t + N weeks`, null until observable;
+  company profile shows recent cohorts (last 26) and horizon rates. Confidence/key-type filters
+  default to all active identities and constrain every calculation; depository
+  mix history uses per-date `company_stats` (or recomputes from `holdings` when
+  filtered) and shows shares + window change. Active-only numbers can differ
+  slightly from raw-based `company_stats` top-N.
 - MotherDuck sync: existing table sync unchanged; movement snapshot dates and
   pairs upload as their own remote tables (`holdings_snapshot_*`,
   `holdings_movements_*`, `holdings_company_movements_*`,
