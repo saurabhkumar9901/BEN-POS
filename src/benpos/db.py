@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .movements import build_movements
 from .ownership import build_ownership
+from .signals import build_signals
 from .states import norm_sql
 
 DB_NAME = "benpos.duckdb"
@@ -461,6 +462,7 @@ def build_db(out_root: str, ca_path: str | None = None,
             )
         build_movements(con, root, force=force)
         build_ownership(con, root)
+        build_signals(con, root)
         con.execute(
             "CREATE OR REPLACE TABLE overview_stats AS "
             "SELECT (SELECT COUNT(*) FROM holdings_display) AS positions, "

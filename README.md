@@ -22,7 +22,8 @@ BENPOS files into partitioned Parquet. Pandas + Numpy (+ PyArrow for Parquet).
 - `processed/benpos.duckdb` — query layer for the Python CLI (`stats` command):
   `holdings` / `holdings_safe` / `holdings_display` / `position_detail` views,
   `manifest` / `file_validation` views, `company_stats` table
-- `processed/company_stats.csv`, `company_ownership.parquet`, `ca_events.csv`,
+- `processed/company_stats.csv`, `company_ownership.parquet`, `company_signals.parquet`,
+  `investor_signals.parquet`, `signal_members.parquet`, `ca_events.csv`,
   `ca_snapshot_factors.csv` — flat exports refreshed by every `build-db`, so
   file-less readers never touch the `.duckdb` file and rebuilds can't collide
   with browsing
@@ -98,6 +99,12 @@ top-10/25/50/100 shares, holder-quantity percentiles, broadening/consolidation
 vs a prior observed snapshot, endpoint churn, 4/12/26/52-week retention
 cohorts, long-term holder mix, and depository-mix history; confidence and
 key-type filters constrain every calculation),
+`/signals` (Companies / Investors tabs: precomputed unusual activity signals —
+company anomaly, unusual entry/exit cluster, emerging ownership cluster;
+persistent accumulator/reducer, investor activity spike — with date/type/
+severity/window/min-streak/search filters, sorting, pagination, and an
+explainable detail panel showing observed vs baseline median/scale/sample,
+threshold, score, severity and cluster members),
 `/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
 **Ingest now** button with a live log — drops arrive by copying into `data/`,
 not through the browser).
@@ -107,6 +114,9 @@ API: `/api/companies`, `/api/companies/[isin]` (+ `/holders`),
 endpoint with `view=overlap|similar|common|breadth|investor-similar|company-clusters|shareholder-clusters|graph|graph-expand|company-search|investor-search`),
 `/api/ownership` (single GET endpoint with
 `view=universe|company|company-search`),
+`/api/signals` (single GET endpoint with
+`view=companies|investors|cluster-members`; filters `date`, `type`, `severity`,
+`window`, `minStreak`, `q`, `sort`, `dir`, `page`, `pageSize`),
 `/api/ingestion/archive`, `/api/ingestion/ingest`.
 UI reads `holdings_display`
 (real holder names; PAN / account / phone / email suppressed to
@@ -228,6 +238,29 @@ server + laptop + Actions), `MD_DATABASE` (all three).
   mix history uses per-date `company_stats` (or recomputes from `holdings` when
   filtered) and shows shares + window change. Active-only numbers can differ
   slightly from raw-based `company_stats` top-N.
+- Signals: precomputed sparse `company_signals`, `investor_signals` and
+  `signal_members` tables/parquet exports rebuilt by `build-db`; API reads
+  precomputed rows. Statistical baselines use active, CA-adjusted holders only
+  (`is_active AND qty_adj > 0`) over each entity's trailing observed snapshots
+  (default 12; presets 12/26/52; minimum 8), with robust z =
+  `(current − median) / max(1.4826 × MAD, scale_floor)` and materiality floors
+  (counts ≥1, qty ≥1% of median, percentage points ≥0.1pp, HHI ≥1 point);
+  flags require `|z| ≥ 3.5` (or company anomaly ≥2 metrics `|z| ≥ 3.0` / one
+  `|z| ≥ 4.5`) and current outside prior min/max. Signals mean “unusual
+  relative to own observed history”, not proven statistical significance.
+  Persistent accumulator/reducer uses existing `accum_streak`/`reduce_streak`
+  (minimum 4 observed periods; presets 4/8/12/26; `run_start_date` is the start
+  of the streak). Investor activity spike counts `holdings_movements` changes
+  (`entries + exits + increases + reductions`) per observed investor pair vs
+  trailing 12 (minimum 8; `z ≥ 3.5`, floor ≥3). Company anomaly compares
+  holder-count %, total-qty %, HHI change and top-10 share pp; entry/exit
+  clusters compare `prior_entries`/`prior_exits` (`z ≥ 3.5`, floor ≥10).
+  Emerging ownership cluster v1 is seed-based: default 4-week window (presets
+  1/4/12), target entrants held a seed company at baseline, flag when ≥3
+  overlapping entrants come from one seed with ≥5 active holders at baseline.
+  Default API/UI view shows each type's default window to avoid duplicates;
+  explicit `window` filters `window_weeks = N` (excluding persistent rows).
+  Single-snapshot datasets render an explanatory empty state.
 - MotherDuck sync: existing table sync unchanged; movement snapshot dates and
   pairs upload as their own remote tables (`holdings_snapshot_*`,
   `holdings_movements_*`, `holdings_company_movements_*`,

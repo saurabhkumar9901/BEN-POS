@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Activity,
   ArrowLeftRight,
   Building2,
   ChartPie,
@@ -24,6 +25,7 @@ const NAV = [
   { href: "/movements", label: "Movements", icon: ArrowLeftRight, active: "bg-orange text-ink border-orange" },
   { href: "/networks", label: "Networks", icon: Network, active: "bg-blue text-white border-blue" },
   { href: "/ownership", label: "Ownership", icon: ChartPie, active: "bg-pink text-ink border-pink" },
+  { href: "/signals", label: "Signals", icon: Activity, active: "bg-lime text-ink border-lime" },
   { href: "/ingestion", label: "Ingestion", icon: ShieldAlert, active: "bg-ink text-lime border-lime" },
 ];
 

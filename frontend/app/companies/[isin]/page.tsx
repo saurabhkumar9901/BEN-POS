@@ -82,6 +82,12 @@ async function CompanyContent({
           >
             Ownership →
           </Link>
+          <Link
+            href={`/signals?date=${date}&tab=companies&q=${isin}`}
+            className="inline-flex h-9 items-center border-2 border-ink bg-panel px-3 font-mono text-[10px] font-extrabold uppercase hover:bg-lime"
+          >
+            Signals →
+          </Link>
           <DateSelect dates={dates} value={date} />
         </div>
       </div>

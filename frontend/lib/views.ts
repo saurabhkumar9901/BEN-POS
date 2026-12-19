@@ -120,6 +120,65 @@ const OWNERSHIP_COLUMNS: [string, string][] = [
   ["prior_exits", "BIGINT"],
 ];
 
+const SIGNAL_COMPANY_COLUMNS: [string, string][] = [
+  ["benpos_date", "DATE"],
+  ["isin", "VARCHAR"],
+  ["company_name", "VARCHAR"],
+  ["signal_type", "VARCHAR"],
+  ["severity", "VARCHAR"],
+  ["score", "DOUBLE"],
+  ["window_weeks", "INTEGER"],
+  ["metric_name", "VARCHAR"],
+  ["metric_value", "DOUBLE"],
+  ["baseline_median", "DOUBLE"],
+  ["baseline_scale", "DOUBLE"],
+  ["baseline_sample_size", "INTEGER"],
+  ["threshold", "DOUBLE"],
+  ["baseline_date", "DATE"],
+  ["related_isin", "VARCHAR"],
+  ["related_company_name", "VARCHAR"],
+  ["details", "VARCHAR"],
+  ["explanation", "VARCHAR"],
+];
+
+const SIGNAL_INVESTOR_COLUMNS: [string, string][] = [
+  ["benpos_date", "DATE"],
+  ["investor_key", "VARCHAR"],
+  ["holder", "VARCHAR"],
+  ["signal_type", "VARCHAR"],
+  ["severity", "VARCHAR"],
+  ["score", "DOUBLE"],
+  ["window_weeks", "INTEGER"],
+  ["metric_name", "VARCHAR"],
+  ["metric_value", "DOUBLE"],
+  ["baseline_median", "DOUBLE"],
+  ["baseline_scale", "DOUBLE"],
+  ["baseline_sample_size", "INTEGER"],
+  ["threshold", "DOUBLE"],
+  ["isin", "VARCHAR"],
+  ["company_name", "VARCHAR"],
+  ["streak_length", "INTEGER"],
+  ["run_start_date", "DATE"],
+  ["current_qty", "DOUBLE"],
+  ["delta_qty_adj", "DOUBLE"],
+  ["details", "VARCHAR"],
+  ["explanation", "VARCHAR"],
+];
+
+const SIGNAL_MEMBER_COLUMNS: [string, string][] = [
+  ["benpos_date", "DATE"],
+  ["isin", "VARCHAR"],
+  ["company_name", "VARCHAR"],
+  ["signal_type", "VARCHAR"],
+  ["window_weeks", "INTEGER"],
+  ["baseline_date", "DATE"],
+  ["investor_key", "VARCHAR"],
+  ["holder", "VARCHAR"],
+  ["seed_isin", "VARCHAR"],
+  ["seed_company_name", "VARCHAR"],
+  ["seed_baseline_holders", "INTEGER"],
+];
+
 const MOVEMENT_COLUMNS: [string, string][] = [
   ["from_date", "DATE"],
   ["to_date", "DATE"],
@@ -313,6 +372,19 @@ export function viewStatements(): string[] {
     );
   } else {
     stmts.push(emptyView("company_ownership", OWNERSHIP_COLUMNS));
+  }
+  for (const [name, cols] of [
+    ["company_signals", SIGNAL_COMPANY_COLUMNS],
+    ["investor_signals", SIGNAL_INVESTOR_COLUMNS],
+    ["signal_members", SIGNAL_MEMBER_COLUMNS],
+  ] as const) {
+    if (has(`${name}.parquet`)) {
+      stmts.push(
+        `CREATE OR REPLACE VIEW ${name} AS SELECT * FROM read_parquet('${root}/${name}.parquet')`
+      );
+    } else {
+      stmts.push(emptyView(name, cols));
+    }
   }
   if (has("holdings_screener.parquet")) {
     stmts.push(
