@@ -88,13 +88,18 @@ snapshot, aggregated per `investor_key + isin`),
 `/movements` (Positions + Rotation tabs: date-pair comparison on CA-adjusted
 qty, entries/exits/re-entry, duration, streaks, material-change thresholds,
 include-unchanged toggle, observed portfolio rotation),
+`/networks` (Companies / Investors / Graph: observed binary holder overlap,
+similar companies, common holders for 2–10 companies, breadth screen, similar
+investors, bounded seed-based clusters, and a 1–2 hop investor-company graph
+with click-to-expand),
 `/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
 **Ingest now** button with a live log — drops arrive by copying into `data/`,
 not through the browser).
 API: `/api/companies`, `/api/companies/[isin]` (+ `/holders`),
 `/api/shareholders/search?q=`, `/api/shareholders/[key]` (+ `/positions`),
-`/api/leaders`, `/api/holdings`, `/api/movements`, `/api/ingestion/archive`,
-`/api/ingestion/ingest`.
+`/api/leaders`, `/api/holdings`, `/api/movements`, `/api/networks` (single GET
+endpoint with `view=overlap|similar|common|breadth|investor-similar|company-clusters|shareholder-clusters|graph|graph-expand|company-search|investor-search`),
+`/api/ingestion/archive`, `/api/ingestion/ingest`.
 UI reads `holdings_display`
 (real holder names; PAN / account / phone / email suppressed to
 presence-flags and masked suffixes) plus `position_detail`
@@ -184,6 +189,16 @@ server + laptop + Actions), `MD_DATABASE` (all three).
   (no fund-flow or causal claim); per-company consecutive observed pairs avoid
   false exits when a company is absent from a weekly drop; positions exclude
   companies not present in both selected snapshots
+- Networks: on-demand from `holdings_snapshot`, active rows only (`is_active`,
+  i.e. `qty_adj > 0`), single selectable snapshot date; binary overlap metrics
+  only (common holders, Jaccard = common / union, overlap share = common /
+  min(holders A, holders B)), no quantity-weighted similarity; confidence and
+  key-type filters constrain the holder universe; seed-based bounded BFS
+  clusters (defaults: company edges ≥3 common & Jaccard ≥0.1, shareholder edges
+  ≥2 shared & Jaccard ≥0.5; caps 50 nodes / 200 edges); bounded 1–2 hop graph
+  (caps 80 nodes / 150 edges, up to 12 neighbors per expansion) rendered with
+  custom SVG/HTML and observed holdings only — no coordination, capital-flow or
+  causal inference
 - MotherDuck sync: existing table sync unchanged; movement snapshot dates and
   pairs upload as their own remote tables (`holdings_snapshot_*`,
   `holdings_movements_*`, `holdings_company_movements_*`,

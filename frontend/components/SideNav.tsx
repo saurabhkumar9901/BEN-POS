@@ -7,6 +7,7 @@ import {
   Building2,
   Database,
   LayoutDashboard,
+  Network,
   ShieldAlert,
   Trophy,
   UsersRound,
@@ -20,6 +21,7 @@ const NAV = [
   { href: "/leaders", label: "Leaders", icon: Trophy, active: "bg-pink text-ink border-pink" },
   { href: "/holdings", label: "Holdings", icon: Database, active: "bg-lime text-ink border-lime" },
   { href: "/movements", label: "Movements", icon: ArrowLeftRight, active: "bg-orange text-ink border-orange" },
+  { href: "/networks", label: "Networks", icon: Network, active: "bg-blue text-white border-blue" },
   { href: "/ingestion", label: "Ingestion", icon: ShieldAlert, active: "bg-ink text-lime border-lime" },
 ];
 
