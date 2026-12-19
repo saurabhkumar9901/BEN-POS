@@ -3,10 +3,12 @@ import { Suspense } from "react";
 import { Database, MapPin, Search, SlidersHorizontal, X } from "lucide-react";
 import { fmtInt, fmtPct } from "@/lib/format";
 import { caFactor, companyQuality, companyStats, distinctCompanyStates, snapshotDates, topHolders } from "@/lib/queries";
+import { isCompanyWatched } from "@/lib/watchlists";
 import { Card, ConfidenceBadge, DataTable, PageLink, QualityStrip, StatCard } from "@/components/ui";
 import { CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConcentrationChart, DepoMixChart } from "@/components/Charts";
 import { DateSelect } from "@/components/DateSelect";
+import { WatchlistToggleButton } from "@/components/watchlists/actions";
 
 type SP = { [k: string]: string | string[] | undefined };
 
@@ -41,10 +43,11 @@ async function CompanyContent({
   // Fast CSV lookups paint the shell immediately; the heavy holders
   // aggregation streams in below via its own Suspense boundary instead of
   // blocking the whole page (previously one await-all = 11s+ blank RSC).
-  const [stats, quality, factor] = await Promise.all([
+  const [stats, quality, factor, watched] = await Promise.all([
     companyStats(isin, date),
     companyQuality(isin, date),
     caFactor(isin, date),
+    isCompanyWatched(isin),
   ]);
   if (!stats) return <p className="py-10 text-muted">Unknown ISIN.</p>;
   const hv = sp.hpage;
@@ -94,6 +97,7 @@ async function CompanyContent({
           >
             History →
           </Link>
+          <WatchlistToggleButton key={`company:${isin}`} kind="company" value={isin} initialWatched={watched} />
           <DateSelect dates={dates} value={date} />
         </div>
       </div>

@@ -113,6 +113,15 @@ network replay stepping observed frames with diff vs previous frame, and
 reference-based historical pattern search over company-date change vectors;
 single-snapshot datasets show the observed point and explanatory empty
 states for multi-date tabs),
+`/watchlists` (Companies / Shareholders / Investor Groups / Activity tabs:
+server-side shared watchlist workspace with add/remove controls on the page and
+on company/investor profiles, named investor cohorts with member activity and
+company-overlap drilldowns, latest observed snapshot monitoring with prior-snapshot
+deltas and movement alerts including ±10% material flag, missing entities shown as
+not observed on the latest date with last observed date and exit flag when observed
+on the previous snapshot, and latest-date signals as separate alert badges;
+single-snapshot datasets show current status and explanatory no-prior-snapshot
+states),
 `/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
 **Ingest now** button with a live log — drops arrive by copying into `data/`,
 not through the browser).
@@ -129,6 +138,11 @@ endpoint with `view=overlap|similar|common|breadth|investor-similar|company-clus
 `view=dates|timeline-company|timeline-investor|company-holders|investor-positions|compare-companies|compare-company|compare-investor|pattern-search|replay-frame`;
 filters `date`, `from`, `to`, `company`, `investor`, `q`, `change`, `sort`,
 `dir`, `page`, `pageSize`, `seedType`, `seed`),
+`/api/watchlists` (GET single endpoint with
+`view=overview|companies|shareholders|groups|group|activity|store`;
+POST/PATCH/DELETE action-based mutations `add-company`, `remove-company`,
+`add-investor`, `remove-investor`, `create-group`, `rename-group`,
+`delete-group`, `add-group-member`, `remove-group-member`),
 `/api/ingestion/archive`, `/api/ingestion/ingest`.
 UI reads `holdings_display`
 (real holder names; PAN / account / phone / email suppressed to
@@ -292,6 +306,22 @@ server + laptop + Actions), `MD_DATABASE` (all three).
   diffs nodes/edges/members vs the previous observed frame. Compare, Replay
   and Pattern Search require at least two snapshots and render an explanatory
   empty state otherwise; invalid API dates/entities/params return 400.
+- Watchlists: workspace persisted server-side at `data/watchlists.json` (atomic
+  temp-file writes, serialized read-modify-write, shared/persistent on local and
+  Docker/ACA); one Companies watchlist, one Shareholders watchlist, and named
+  investor groups of investor keys. Monitoring uses the latest observed snapshot:
+  current company/investor metrics, deltas vs the prior observed snapshot when
+  available, latest-date movement alerts (entries/exits/re-entries/increases/
+  decreases; quantity changes ≥10% flagged material), and existing latest-date
+  company/investor signals as separate alert badges. Missing watched entities keep
+  their entry, are labeled not observed on the latest date with last observed date
+  and latest known metrics, are never treated as zero holdings, and are exit-flagged
+  only when observed on the previous snapshot. Investor groups show member count,
+  observed members, aggregate active member–company positions, entries/exits vs
+  previous snapshot, per-member activity, and company-overlap membership; raw
+  quantities are not summed across securities as portfolio value. Single-snapshot
+  datasets show current status plus explanatory limited-history/no-prior-snapshot
+  states; absence and empty states never fabricate changes.
 - MotherDuck sync: existing table sync unchanged; movement snapshot dates and
   pairs upload as their own remote tables (`holdings_snapshot_*`,
   `holdings_movements_*`, `holdings_company_movements_*`,

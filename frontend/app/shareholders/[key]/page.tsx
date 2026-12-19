@@ -2,9 +2,11 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { fmtInt, fmtPct } from "@/lib/format";
 import { shareholderProfile } from "@/lib/queries";
+import { isInvestorWatched } from "@/lib/watchlists";
 import { Card, ConfidenceBadge, DataTable, PageLink, StatCard } from "@/components/ui";
 import { CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { WatchlistToggleButton } from "@/components/watchlists/actions";
 
 export default function ShareholderPage({ params }: { params: Promise<{ key: string }> }) {
   return (
@@ -19,8 +21,11 @@ async function ShareholderContent({ params }: { params: Promise<{ key: string }>
   if (!/^ik_[0-9a-f]{16}$/.test(key)) {
     return <p className="py-10 text-muted">Invalid investor key.</p>;
   }
-  const { identity, currentPortfolio, historicalPortfolio, sectorExposure } =
-    await shareholderProfile(key);
+  const [profile, watched] = await Promise.all([
+    shareholderProfile(key),
+    isInvestorWatched(key),
+  ]);
+  const { identity, currentPortfolio, historicalPortfolio, sectorExposure } = profile;
   if (!identity) return <p className="py-10 text-muted">Unknown investor.</p>;
 
   const snapshots = Number(identity.snapshots_observed ?? 0);
@@ -48,6 +53,7 @@ async function ShareholderContent({ params }: { params: Promise<{ key: string }>
           >
             History →
           </Link>
+          <WatchlistToggleButton key={`investor:${key}`} kind="investor" value={key} initialWatched={watched} />
         </div>
       </div>
 
