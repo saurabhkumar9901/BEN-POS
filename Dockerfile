@@ -37,6 +37,8 @@ COPY requirements.txt ./
 # (frontend/lib/archive.ts); the slim base image ships no AWS CLI.
 RUN pip install --no-cache-dir -r requirements.txt awscli
 COPY src/ ./src/
+# Shared state normalization map read by src/benpos/states.py.
+COPY frontend/lib/state_map.json ./frontend/lib/state_map.json
 COPY company_map.csv ./
 COPY deploy/start.sh /app/start.sh
 RUN chmod +x /app/start.sh \

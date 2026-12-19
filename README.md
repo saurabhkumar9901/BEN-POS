@@ -71,7 +71,9 @@ Pages: `/companies`, `/companies/[isin]` (360°: stats, depo mix,
 concentration, top holders, quality strip), `/shareholders` (masked-name
 search: full name `TRIVEDI` matches `T…I`), `/shareholders/[key]` (360°
 profile + portfolio), `/leaders` (portfolio-breadth ranking),
-`/holdings` (explorer: company/depository/normalized-state/min-qty filters),
+`/holdings` (investor-company screener: search, multi-select company/sector/
+state/depository/validation/confidence/key-type, qty + breadth ranges, latest
+snapshot, aggregated per `investor_key + isin`),
 `/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
 **Ingest now** button with a live log — drops arrive by copying into `data/`,
 not through the browser).

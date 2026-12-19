@@ -10,6 +10,10 @@ export function processedRoot(): string {
   return path.resolve(process.cwd(), "..", "processed").split(path.sep).join("/");
 }
 
+export function hasHoldingsScreener(): boolean {
+  return has("holdings_screener.parquet");
+}
+
 function has(rel: string): boolean {
   try {
     return fs.existsSync(path.join(process.cwd(), "..", "processed", rel));
@@ -139,6 +143,11 @@ export function viewStatements(): string[] {
       `CREATE OR REPLACE VIEW company_behaviour AS SELECT ` +
         `CAST(NULL AS DATE) AS benpos_date, CAST(NULL AS VARCHAR) AS isin, ` +
         `CAST(NULL AS VARCHAR) AS behaviour WHERE FALSE`
+    );
+  }
+  if (has("holdings_screener.parquet")) {
+    stmts.push(
+      `CREATE OR REPLACE VIEW holdings_screener AS SELECT * FROM read_parquet('${root}/holdings_screener.parquet')`
     );
   }
   if (has("company_meta.csv")) {

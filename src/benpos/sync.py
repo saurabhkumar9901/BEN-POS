@@ -27,6 +27,7 @@ MD_TABLES = [
     "company_stats",
     "company_behaviour",
     "company_meta",
+    "holdings_screener",
     "overview_stats",
     "file_validation",
     "manifest",

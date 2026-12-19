@@ -1,5 +1,6 @@
 import { esc, query } from "./db";
 import { normSql } from "./geo";
+import { hasHoldingsScreener } from "./views";
 
 export type CompanyRow = {
   benpos_date: string;
@@ -373,28 +374,73 @@ export type HoldingRow = {
   holder: string | null;
   isin: string;
   company_name: string | null;
+  sector: string;
   depository: string;
+  accounts: number;
   total_qty: number;
-  state_norm: string;
+  states: string;
   validation_flags: string | null;
+  companies_held: number;
+  identity_confidence: string | null;
+  key_type: string | null;
 };
 
 export type HoldingsFilter = {
-  isin?: string;
-  depo?: string;
-  state?: string;
+  q?: string;
+  isin?: string[];
+  sector?: string[];
+  depo?: string[];
+  state?: string[];
   minQty?: number;
+  maxQty?: number;
+  flags?: string[];
+  clean?: boolean;
+  confidence?: string[];
+  keyType?: string[];
+  minCompanies?: number;
+  maxCompanies?: number;
   sort?: string;
   dir?: string;
   page?: number;
   pageSize?: number;
 };
 
+export const HOLDING_FLAGS = [
+  "BAD_WIDTH",
+  "DUP_ACCOUNT",
+  "BAD_PAN",
+  "BAD_EMAIL",
+  "BAD_MOBILE",
+  "BAD_PIN",
+  "ZERO_QTY",
+  "PLEDGED_ONLY",
+] as const;
+
 const HOLD_SORTS: Record<string, string> = {
   qty: "total_qty",
-  holder: "holder1",
+  holder: "holder",
   company: "company_name",
+  accounts: "accounts",
+  breadth: "companies_held",
 };
+
+export async function companyOptions(): Promise<{ isin: string; company_name: string | null }[]> {
+  return query<{ isin: string; company_name: string | null }>(
+    `SELECT isin, company_name FROM company_stats ` +
+      `WHERE benpos_date = (SELECT MAX(benpos_date) FROM company_stats) ` +
+      `ORDER BY company_name NULLS LAST, isin`,
+    600_000
+  );
+}
+
+export async function distinctSectors(): Promise<string[]> {
+  const rows = await query<{ sector: string }>(
+    `SELECT DISTINCT COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector ` +
+      `FROM company_stats cs LEFT JOIN company_meta cm ON cm.isin = cs.isin ` +
+      `WHERE cs.benpos_date = (SELECT MAX(benpos_date) FROM company_stats) ORDER BY 1`
+  );
+  return rows.map((r) => String(r.sector));
+}
 
 export type OverviewTotals = {
   positions: number;
@@ -581,38 +627,214 @@ export async function distinctCompanyStates(
 }
 
 export async function holdingsExplorer(f: HoldingsFilter): Promise<{ rows: HoldingRow[]; total: number }> {
+  const selected = (values?: string[]) =>
+    Array.from(new Set((values ?? []).map((v) => v.trim()).filter(Boolean)));
+  const isins = selected(f.isin);
+  const sectors = selected(f.sector);
+  const depositories = selected(f.depo).filter((v) => v === "cdsl" || v === "nsdl");
+  const states = selected(f.state);
+  const flags = selected(f.flags).filter((v) =>
+    (HOLDING_FLAGS as readonly string[]).includes(v)
+  );
+  const confidence = selected(f.confidence).filter((v) =>
+    ["high", "medium", "low"].includes(v)
+  );
+  const keyTypes = selected(f.keyType).filter((v) =>
+    ["pan", "acct", "name"].includes(v)
+  );
+
   const where: string[] = [];
-  if (f.isin) where.push(`isin = '${esc(f.isin)}'`);
-  if (f.depo === "cdsl" || f.depo === "nsdl") where.push(`depository = '${f.depo}'`);
+  if (f.q?.trim()) {
+    const q = esc(f.q.trim());
+    where.push(`(holder ILIKE '%${q}%' OR investor_key = '${q}')`);
+  }
+  if (isins.length) {
+    where.push(`isin IN (${isins.map((v) => `'${esc(v)}'`).join(", ")})`);
+  }
+  if (sectors.length) {
+    where.push(`sector IN (${sectors.map((v) => `'${esc(v)}'`).join(", ")})`);
+  }
+  if (depositories.length) {
+    const conds: string[] = [];
+    if (depositories.includes("cdsl")) conds.push("has_cdsl = 1");
+    if (depositories.includes("nsdl")) conds.push("has_nsdl = 1");
+    where.push(`(${conds.join(" OR ")})`);
+  }
+  if (states.length) where.push("state_match = 1");
   if (f.minQty && f.minQty > 0) where.push(`total_qty >= ${Math.floor(f.minQty)}`);
-  const norm = normSql();
-  if (f.state) where.push(`${norm} = '${esc(f.state)}'`);
+  if (f.maxQty && f.maxQty > 0) where.push(`total_qty <= ${Math.floor(f.maxQty)}`);
+  if (f.clean) {
+    where.push("validation_flags IS NULL");
+  } else if (flags.length) {
+    where.push(
+      `list_has_any(string_split(validation_flags, ';'), [${flags
+        .map((v) => `'${esc(v)}'`)
+        .join(", ")}])`
+    );
+  }
+  if (confidence.length) {
+    where.push(
+      `identity_confidence IN (${confidence.map((v) => `'${esc(v)}'`).join(", ")})`
+    );
+  }
+  if (keyTypes.length) {
+    where.push(`key_type IN (${keyTypes.map((v) => `'${esc(v)}'`).join(", ")})`);
+  }
+  if (f.minCompanies && f.minCompanies > 0) {
+    where.push(`companies_held >= ${Math.floor(f.minCompanies)}`);
+  }
+  if (f.maxCompanies && f.maxCompanies > 0) {
+    where.push(`companies_held <= ${Math.floor(f.maxCompanies)}`);
+  }
   const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const sort = HOLD_SORTS[f.sort ?? "qty"] ?? "total_qty";
   const dir = f.dir === "asc" ? "ASC" : "DESC";
   const pageSize = Math.min(100, Math.max(1, f.pageSize ?? 50));
   const page = Math.max(1, f.page ?? 1);
-  // Sort + limit first over raw columns, then evaluate the giant state-norm
-  // CASE only on the page rows (50 evals, not 589k). Total rides along via
-  // window function: one scan instead of count-scan + page-scan.
-  const outSort =
-    sort === "holder1" ? "holder" : sort === "company_name" ? "company_name" : "total_qty";
+
+  // Fast path: build-db precomputes one row per investor_key + isin (latest
+  // snapshot) into holdings_screener.parquet. Queries are flat filters over
+  // ~580k rows instead of re-aggregating holdings_display on every request.
+  if (hasHoldingsScreener()) {
+    const fastWhere: string[] = [];
+    if (f.q?.trim()) {
+      const q = esc(f.q.trim());
+      fastWhere.push(`(holder ILIKE '%${q}%' OR investor_key = '${q}')`);
+    }
+    if (isins.length) {
+      fastWhere.push(`isin IN (${isins.map((v) => `'${esc(v)}'`).join(", ")})`);
+    }
+    if (sectors.length) {
+      fastWhere.push(`sector IN (${sectors.map((v) => `'${esc(v)}'`).join(", ")})`);
+    }
+    if (depositories.length) {
+      fastWhere.push(
+        `list_has_any(string_split(depository, '+'), [${depositories
+          .map((v) => `'${esc(v)}'`)
+          .join(", ")}])`
+      );
+    }
+    if (states.length) {
+      fastWhere.push(
+        `list_has_any(string_split(states, '+'), [${states
+          .map((v) => `'${esc(v)}'`)
+          .join(", ")}])`
+      );
+    }
+    if (f.minQty && f.minQty > 0) fastWhere.push(`total_qty >= ${Math.floor(f.minQty)}`);
+    if (f.maxQty && f.maxQty > 0) fastWhere.push(`total_qty <= ${Math.floor(f.maxQty)}`);
+    if (f.clean) {
+      fastWhere.push("validation_flags IS NULL");
+    } else if (flags.length) {
+      fastWhere.push(
+        `list_has_any(string_split(validation_flags, ';'), [${flags
+          .map((v) => `'${esc(v)}'`)
+          .join(", ")}])`
+      );
+    }
+    if (confidence.length) {
+      fastWhere.push(
+        `identity_confidence IN (${confidence.map((v) => `'${esc(v)}'`).join(", ")})`
+      );
+    }
+    if (keyTypes.length) {
+      fastWhere.push(`key_type IN (${keyTypes.map((v) => `'${esc(v)}'`).join(", ")})`);
+    }
+    if (f.minCompanies && f.minCompanies > 0) {
+      fastWhere.push(`companies_held >= ${Math.floor(f.minCompanies)}`);
+    }
+    if (f.maxCompanies && f.maxCompanies > 0) {
+      fastWhere.push(`companies_held <= ${Math.floor(f.maxCompanies)}`);
+    }
+    const fw = fastWhere.length ? `WHERE ${fastWhere.join(" AND ")}` : "";
+    const base =
+      `WITH base AS (SELECT s.benpos_date, s.investor_key, s.holder, s.isin, ` +
+      `  s.company_name, ` +
+      `  COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector, ` +
+      `  s.depository, s.accounts, s.total_qty, s.states, s.validation_flags, ` +
+      `  s.companies_held, s.identity_confidence, s.key_type ` +
+      `  FROM holdings_screener s LEFT JOIN company_meta cm ON cm.isin = s.isin ` +
+      `  WHERE s.benpos_date = (SELECT MAX(benpos_date) FROM holdings_screener)) `;
+    const rows = await query<HoldingRow & { _total?: unknown }>(
+      base +
+        `SELECT investor_key, holder, isin, company_name, sector, depository, accounts, ` +
+        `total_qty, states, validation_flags, companies_held, identity_confidence, key_type, ` +
+        `COUNT(*) OVER() AS _total FROM base ${fw} ` +
+        `ORDER BY ${sort} ${dir} NULLS LAST, investor_key, isin ` +
+        `LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      120_000
+    );
+    let total = rows.length ? Number(rows[0]._total ?? 0) : 0;
+    if (!rows.length && page > 1) {
+      total =
+        (await query<{ n: number }>(base + `SELECT COUNT(*) AS n FROM base ${fw}`, 120_000))[0]
+          ?.n ?? 0;
+    }
+    const outRows: HoldingRow[] = rows.map((r) => {
+      const row = { ...r };
+      delete row._total;
+      return row;
+    });
+    return { rows: outRows, total };
+  }
+
+  const stateMatch = states.length
+    ? `MAX(CASE WHEN state_norm IN (${states
+        .map((v) => `'${esc(v)}'`)
+        .join(", ")}) THEN 1 ELSE 0 END) AS state_match`
+    : `MAX(1) AS state_match`;
+  const norm = normSql("state_code", "depository");
+  const cte =
+    `WITH latest AS (` +
+    `  SELECT MAX(CAST(benpos_date AS DATE)) AS d FROM holdings_display` +
+    `), base AS (` +
+    `  SELECT investor_key, isin, holder1, company_name, depository, total_qty, ` +
+    `         identity_confidence, key_type, validation_flags, state_code ` +
+    `  FROM holdings_display WHERE CAST(benpos_date AS DATE) = (SELECT d FROM latest)` +
+    `), state_map AS (` +
+    `  SELECT depository, state_code, ${norm} AS state_norm ` +
+    `  FROM (SELECT DISTINCT depository, state_code FROM base)` +
+    `), expanded AS (` +
+    `  SELECT b.*, sm.state_norm FROM base b ` +
+    `  JOIN state_map sm ON sm.depository = b.depository AND sm.state_code = b.state_code` +
+    `), agg AS (` +
+    `  SELECT investor_key, isin, MAX(holder1) AS holder, MAX(company_name) AS company_name, ` +
+    `         STRING_AGG(DISTINCT depository, '+' ORDER BY depository) AS depository, ` +
+    `         SUM(total_qty) AS total_qty, COUNT(*) AS accounts, ` +
+    `         MAX(identity_confidence) AS identity_confidence, MAX(key_type) AS key_type, ` +
+    `         NULLIF(STRING_AGG(DISTINCT NULLIF(validation_flags, ''), ';'), '') AS validation_flags, ` +
+    `         STRING_AGG(DISTINCT state_norm, '+' ORDER BY state_norm) AS states, ` +
+    `         ${stateMatch}, ` +
+    `         MAX(CASE WHEN depository = 'cdsl' THEN 1 ELSE 0 END) AS has_cdsl, ` +
+    `         MAX(CASE WHEN depository = 'nsdl' THEN 1 ELSE 0 END) AS has_nsdl ` +
+    `  FROM expanded GROUP BY investor_key, isin` +
+    `), breadth AS (` +
+    `  SELECT investor_key, COUNT(*) AS companies_held FROM agg GROUP BY investor_key` +
+    `), enriched AS (` +
+    `  SELECT a.*, COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector, ` +
+    `         b.companies_held ` +
+    `  FROM agg a LEFT JOIN company_meta cm ON cm.isin = a.isin ` +
+    `  JOIN breadth b ON b.investor_key = a.investor_key` +
+    `) `;
   const rows = await query<HoldingRow & { _total?: unknown }>(
-    `SELECT investor_key, holder, isin, company_name, depository, ` +
-      `total_qty, ${normSql("state_code", "depository")} AS state_norm, validation_flags, _total FROM (` +
-      `SELECT investor_key, holder1 AS holder, isin, company_name, depository, ` +
-      `total_qty, state_code, validation_flags, COUNT(*) OVER() AS _total ` +
-      `FROM holdings_display ${w} ORDER BY ${sort} ${dir} NULLS LAST ` +
-      `LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}) ` +
-      `ORDER BY ${outSort} ${dir} NULLS LAST`,
-    120_000
+    cte +
+      `SELECT investor_key, holder, isin, company_name, sector, depository, accounts, ` +
+      `total_qty, states, validation_flags, companies_held, identity_confidence, key_type, ` +
+      `COUNT(*) OVER() AS _total FROM enriched ${w} ` +
+      `ORDER BY ${sort} ${dir} NULLS LAST, investor_key, isin ` +
+      `LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+    600_000
   );
   let total = rows.length ? Number(rows[0]._total ?? 0) : 0;
   if (!rows.length && page > 1) {
     total =
-      (await query<{ n: number }>(`SELECT COUNT(*) AS n FROM holdings_display ${w}`, 600_000))[0]
+      (await query<{ n: number }>(cte + `SELECT COUNT(*) AS n FROM enriched ${w}`, 600_000))[0]
         ?.n ?? 0;
   }
-  for (const r of rows) delete r._total;
-  return { rows, total };
+  const outRows: HoldingRow[] = rows.map((r) => {
+    const row = { ...r };
+    delete row._total;
+    return row;
+  });
+  return { rows: outRows, total };
 }

@@ -16,6 +16,8 @@ import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .states import norm_sql
+
 DB_NAME = "benpos.duckdb"
 
 STATS_DDL = """
@@ -406,6 +408,54 @@ def build_db(out_root: str, ca_path: str | None = None,
         con.execute(
             f"COPY (SELECT * FROM company_behaviour) TO '{abs_root}/company_behaviour.csv' (HEADER)"
         )
+        # Precomputed screener table: one row per investor_key + isin for the
+        # latest snapshot, with normalized states, merged flags and breadth.
+        # Keeps /holdings queries flat and fast instead of re-aggregating
+        # every holding on each request.
+        if _exists(con, "holdings_display"):
+            norm = norm_sql("state_code", "depository")
+            screener_sql = (
+                "WITH latest AS (SELECT MAX(CAST(benpos_date AS DATE)) AS d FROM holdings_display), "
+                "base AS ("
+                "  SELECT CAST(benpos_date AS DATE) AS benpos_date, investor_key, isin, "
+                "         holder1, company_name, depository, total_qty, "
+                "         identity_confidence, key_type, validation_flags, state_code "
+                "  FROM holdings_display "
+                "  WHERE CAST(benpos_date AS DATE) = (SELECT d FROM latest)"
+                "), state_map AS ("
+                f"  SELECT depository, state_code, {norm} AS state_norm "
+                "  FROM (SELECT DISTINCT depository, state_code FROM base)"
+                "), expanded AS ("
+                "  SELECT b.*, COALESCE(sm.state_norm, 'Unknown') AS state_norm "
+                "  FROM base b LEFT JOIN state_map sm "
+                "  ON sm.depository = b.depository AND sm.state_code = b.state_code"
+                "), agg AS ("
+                "  SELECT benpos_date, investor_key, isin, "
+                "         MAX(holder1) AS holder, MAX(company_name) AS company_name, "
+                "         STRING_AGG(DISTINCT depository, '+' ORDER BY depository) AS depository, "
+                "         COUNT(*) AS accounts, CAST(SUM(total_qty) AS BIGINT) AS total_qty, "
+                "         MAX(identity_confidence) AS identity_confidence, "
+                "         MAX(key_type) AS key_type, "
+                "         NULLIF(STRING_AGG(DISTINCT NULLIF(validation_flags, ''), ';'), '') AS validation_flags, "
+                "         STRING_AGG(DISTINCT state_norm, '+' ORDER BY state_norm) AS states "
+                "  FROM expanded GROUP BY benpos_date, investor_key, isin"
+                "), breadth AS ("
+                "  SELECT benpos_date, investor_key, COUNT(*) AS companies_held "
+                "  FROM agg GROUP BY benpos_date, investor_key"
+                ") "
+                "SELECT a.benpos_date, a.investor_key, a.isin, a.holder, "
+                "       a.company_name, a.depository, a.accounts, a.total_qty, "
+                "       a.states, a.validation_flags, b.companies_held, "
+                "       a.identity_confidence, a.key_type "
+                "FROM agg a JOIN breadth b USING (benpos_date, investor_key)"
+            )
+            con.execute(
+                f"COPY ({screener_sql}) TO '{abs_root}/holdings_screener.parquet' (FORMAT PARQUET)"
+            )
+            con.execute(
+                "CREATE OR REPLACE VIEW holdings_screener AS "
+                f"SELECT * FROM read_parquet('{abs_root}/holdings_screener.parquet')"
+            )
         con.execute(
             "CREATE OR REPLACE TABLE overview_stats AS "
             "SELECT (SELECT COUNT(*) FROM holdings_display) AS positions, "

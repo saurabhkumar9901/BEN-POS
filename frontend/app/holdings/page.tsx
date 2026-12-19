@@ -1,12 +1,53 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { fmtInt } from "@/lib/format";
-import { distinctStates, holdingsExplorer, listCompanies } from "@/lib/queries";
+import {
+  HOLDING_FLAGS,
+  companyOptions,
+  distinctSectors,
+  distinctStates,
+  holdingsExplorer,
+} from "@/lib/queries";
 import { DataTable, PageLink, SectionHeading } from "@/components/ui";
 import { Button } from "@/components/ui/button";
-import { Input, Select } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
+import { MultiSelect } from "@/components/MultiSelect";
 
 type SP = { [k: string]: string | string[] | undefined };
+
+const SORTS = [
+  ["qty", "Total qty"],
+  ["holder", "Holder"],
+  ["company", "Company"],
+  ["accounts", "Accounts"],
+  ["breadth", "Companies held"],
+] as const;
+
+function SortLink({
+  k,
+  label,
+  base,
+  active,
+  dir,
+}: {
+  k: string;
+  label: string;
+  base: URLSearchParams;
+  active: string;
+  dir: string;
+}) {
+  const p = new URLSearchParams(base);
+  p.set("sort", k);
+  p.set("dir", active === k && dir === "desc" ? "asc" : "desc");
+  p.set("page", "1");
+  const arrow = active === k ? (dir === "desc" ? " ↓" : " ↑") : "";
+  return (
+    <Link href={`/holdings?${p}`} className="hover:text-ink hover:underline">
+      {label}
+      {arrow}
+    </Link>
+  );
+}
 
 export default function HoldingsPage({ searchParams }: { searchParams: Promise<SP> }) {
   return (
@@ -22,98 +63,266 @@ async function HoldingsContent({ searchParams }: { searchParams: Promise<SP> }) 
     const v = sp[k];
     return Array.isArray(v) ? v[0] : v ?? "";
   };
+  const list = (k: string) =>
+    Array.from(
+      new Set(
+        (Array.isArray(sp[k]) ? sp[k] : sp[k] ? [sp[k]] : [])
+          .flatMap((v) => v.split(","))
+          .map((v) => v.trim())
+          .filter(Boolean)
+      )
+    );
+  const num = (k: string) => {
+    const n = Number(get(k) || "");
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+  };
+  const rawFlags = list("flags");
+  const clean = rawFlags.includes("CLEAN_ONLY");
+  const flags = rawFlags.filter((v) => v !== "CLEAN_ONLY");
   const f = {
-    isin: get("isin"),
-    depo: get("depo"),
-    state: get("state"),
-    minQty: Number(get("minQty") || "0") || 0,
+    q: get("q").trim(),
+    isin: list("isin"),
+    sector: list("sector"),
+    depo: list("depo"),
+    state: list("state"),
+    minQty: num("minQty"),
+    maxQty: num("maxQty"),
+    flags,
+    clean,
+    confidence: list("confidence"),
+    keyType: list("keyType"),
+    minCompanies: num("minCompanies"),
+    maxCompanies: num("maxCompanies"),
     sort: get("sort") || "qty",
     dir: get("dir") || "desc",
     page: Math.max(1, Number(get("page") || "1") || 1),
   };
-  const [companies, states, { rows, total }] = await Promise.all([
-    listCompanies({ sort: "name", dir: "asc", page: 1, pageSize: 200 }),
+
+  const [companies, states, sectors, { rows, total }] = await Promise.all([
+    companyOptions(),
     distinctStates(),
+    distinctSectors(),
     holdingsExplorer({ ...f, pageSize: 50 }),
   ]);
   const pages = Math.max(1, Math.ceil(Number(total) / 50));
-  const keep = new URLSearchParams();
-  for (const [k, v] of Object.entries(f)) {
-    if (k !== "page" && v) keep.set(k, String(v));
-  }
+
+  const base = new URLSearchParams();
+  if (f.q) base.set("q", f.q);
+  if (f.isin.length) base.set("isin", f.isin.join(","));
+  if (f.sector.length) base.set("sector", f.sector.join(","));
+  if (f.depo.length) base.set("depo", f.depo.join(","));
+  if (f.state.length) base.set("state", f.state.join(","));
+  if (f.minQty) base.set("minQty", String(f.minQty));
+  if (f.maxQty) base.set("maxQty", String(f.maxQty));
+  if (f.clean) base.set("flags", "CLEAN_ONLY");
+  else if (f.flags.length) base.set("flags", f.flags.join(","));
+  if (f.confidence.length) base.set("confidence", f.confidence.join(","));
+  if (f.keyType.length) base.set("keyType", f.keyType.join(","));
+  if (f.minCompanies) base.set("minCompanies", String(f.minCompanies));
+  if (f.maxCompanies) base.set("maxCompanies", String(f.maxCompanies));
+  base.set("sort", f.sort);
+  base.set("dir", f.dir);
+
   const pageHref = (p: number) => {
-    const pp = new URLSearchParams(keep);
+    const pp = new URLSearchParams(base);
     pp.set("page", String(p));
     return `/holdings?${pp}`;
   };
+
+  const companySelectOptions = companies.map((c) => ({
+    value: c.isin,
+    label: c.company_name ? `${c.company_name} — ${c.isin}` : c.isin,
+  }));
+  const stateSelectOptions = states.map((s) => ({
+    value: s.state,
+    label: `${s.state} (${fmtInt(s.n)})`,
+  }));
+  const sectorSelectOptions = sectors.map((s) => ({ value: s, label: s }));
+  const flagSelectOptions = [
+    ...HOLDING_FLAGS.map((v) => ({ value: v, label: v })),
+    { value: "CLEAN_ONLY", label: "CLEAN ONLY" },
+  ];
 
   return (
     <div className="space-y-4 pt-6">
       <SectionHeading
         number="03"
-        kicker="HOLDINGS EXPLORER"
-        title="Interrogate every canonical position."
+        kicker="HOLDINGS SCREENER"
+        title="Screen every investor-company relationship."
         right={
-          <span className="border border-ink bg-panel px-[9px] py-[7px] font-mono text-[10px] font-bold">
-            {fmtInt(Number(total))} LOADED ROWS
+          <span className="border border-ink bg-lime px-[9px] py-[7px] font-mono text-[10px] font-bold">
+            {fmtInt(Number(total))} MATCHES
           </span>
         }
       />
       <form
         action="/holdings"
         method="get"
-        className="flex flex-wrap gap-2 border border-ink border-b-0 bg-ink p-[10px]"
+        className="space-y-2 border border-ink bg-ink p-[10px]"
       >
-        <Select name="isin" defaultValue={f.isin} className="min-w-[170px]">
-          <option value="">All companies</option>
-          {companies.rows.map((c) => (
-            <option key={c.isin} value={c.isin}>
-              {c.company_name ?? c.isin}
-            </option>
-          ))}
-        </Select>
-        <Select name="depo" defaultValue={f.depo}>
-          <option value="">All depositories</option>
-          <option value="cdsl">CDSL</option>
-          <option value="nsdl">NSDL</option>
-        </Select>
-        <Select name="state" defaultValue={f.state} className="min-w-[170px]">
-          <option value="">All states</option>
-          {states.map((s) => (
-            <option key={s.state} value={s.state}>
-              {s.state} ({fmtInt(s.n)})
-            </option>
-          ))}
-        </Select>
-        <Input
-          name="minQty"
-          defaultValue={f.minQty || ""}
-          placeholder="Min. holding"
-          inputMode="numeric"
-          className="w-[150px]"
-        />
-        <Button type="submit" variant="danger">
-          Apply
-        </Button>
+        <div className="flex flex-wrap items-end gap-2">
+          <Input
+            name="q"
+            defaultValue={f.q}
+            placeholder="Search holder or investor key…"
+            className="w-[240px]"
+          />
+          <MultiSelect
+            name="isin"
+            label="Company"
+            options={companySelectOptions}
+            defaultValue={f.isin}
+            placeholder="Search company or ISIN"
+            className="min-w-[260px] flex-1"
+          />
+          <MultiSelect
+            name="sector"
+            label="Sector"
+            options={sectorSelectOptions}
+            defaultValue={f.sector}
+            placeholder="All sectors"
+            className="min-w-[180px]"
+          />
+          <MultiSelect
+            name="state"
+            label="State"
+            options={stateSelectOptions}
+            defaultValue={f.state}
+            placeholder="All states"
+            className="min-w-[200px]"
+          />
+          <MultiSelect
+            name="depo"
+            label="Depository"
+            options={[
+              { value: "cdsl", label: "CDSL" },
+              { value: "nsdl", label: "NSDL" },
+            ]}
+            defaultValue={f.depo}
+            placeholder="All depositories"
+            className="min-w-[170px]"
+          />
+          <MultiSelect
+            name="flags"
+            label="Validation"
+            options={flagSelectOptions}
+            defaultValue={f.clean ? ["CLEAN_ONLY"] : f.flags}
+            placeholder="Any validation state"
+            exclusiveValues={["CLEAN_ONLY"]}
+            className="min-w-[200px]"
+          />
+          <MultiSelect
+            name="confidence"
+            label="Confidence"
+            options={[
+              { value: "high", label: "High" },
+              { value: "medium", label: "Medium" },
+              { value: "low", label: "Low" },
+            ]}
+            defaultValue={f.confidence}
+            placeholder="Any confidence"
+            className="min-w-[160px]"
+          />
+          <MultiSelect
+            name="keyType"
+            label="Key type"
+            options={[
+              { value: "pan", label: "PAN" },
+              { value: "acct", label: "Account" },
+              { value: "name", label: "Name" },
+            ]}
+            defaultValue={f.keyType}
+            placeholder="Any key type"
+            className="min-w-[150px]"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            name="minQty"
+            defaultValue={f.minQty ?? ""}
+            placeholder="Min qty"
+            inputMode="numeric"
+            className="w-[120px]"
+          />
+          <Input
+            name="maxQty"
+            defaultValue={f.maxQty ?? ""}
+            placeholder="Max qty"
+            inputMode="numeric"
+            className="w-[120px]"
+          />
+          <Input
+            name="minCompanies"
+            defaultValue={f.minCompanies ?? ""}
+            placeholder="Min companies"
+            inputMode="numeric"
+            className="w-[140px]"
+          />
+          <Input
+            name="maxCompanies"
+            defaultValue={f.maxCompanies ?? ""}
+            placeholder="Max companies"
+            inputMode="numeric"
+            className="w-[140px]"
+          />
+          <input type="hidden" name="sort" value={f.sort} />
+          <input type="hidden" name="dir" value={f.dir} />
+          <Button type="submit" variant="danger">
+            Apply
+          </Button>
+          <Link
+            href="/holdings"
+            className="inline-flex h-9 items-center border-2 border-panel px-4 font-mono text-[11px] font-extrabold tracking-wider text-panel uppercase hover:bg-panel hover:text-ink"
+          >
+            Clear
+          </Link>
+        </div>
       </form>
-      <div className="-mt-4 border border-t-0 border-ink bg-panel px-[13px] py-[10px] font-mono text-[9px] text-muted">
-        ALL COMPANIES · SORTED BY HOLDING QUANTITY · STATES NORMALIZED
+      <div className="border border-ink bg-panel px-[13px] py-[10px] font-mono text-[9px] text-muted">
+        LATEST SNAPSHOT · AGGREGATED PER INVESTOR + COMPANY · MULTI-SELECT VALUES ARE ORED ·
+        FILTERS ARE ANDED
       </div>
-      <DataTable head={["Holder / account", "Company", "Depository", "Total", "State", "Flags"]}>
-        {rows.map((r, i) => (
-          <tr key={`${r.investor_key}-${r.isin}-${i}`} className="transition-colors hover:bg-[#eeeadf]">
+      <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted">
+        <span>SORT:</span>
+        {SORTS.map(([k, label]) => (
+          <span key={k}>
+            <SortLink k={k} label={label} base={base} active={f.sort} dir={f.dir} />
+          </span>
+        ))}
+      </div>
+      <DataTable
+        head={[
+          "Holder",
+          "Company",
+          "Sector",
+          "Depo",
+          "Accounts",
+          "Total qty",
+          "State(s)",
+          "Flags",
+          "Companies held",
+        ]}
+      >
+        {rows.map((r) => (
+          <tr
+            key={`${r.investor_key}-${r.isin}`}
+            className="transition-colors hover:bg-[#eeeadf]"
+          >
             <td className="max-w-[270px] px-3 py-[11px]">
               <PageLink href={`/shareholders/${r.investor_key}`}>{r.holder ?? "—"}</PageLink>
             </td>
             <td className="px-3 py-[11px]">
               <PageLink href={`/companies/${r.isin}`}>{r.company_name ?? r.isin}</PageLink>
             </td>
+            <td className="px-3 py-[11px] font-mono text-[11px] text-muted">{r.sector}</td>
             <td className="px-3 py-[11px]">
               <span
                 className={
                   r.depository === "cdsl"
                     ? "text-[#b54008]"
-                    : "text-[#2849c5]"
+                    : r.depository === "nsdl"
+                      ? "text-[#2849c5]"
+                      : "text-ink"
                 }
               >
                 <span className="inline-flex border border-current px-[6px] py-1 font-mono text-[8px] font-extrabold uppercase">
@@ -121,17 +330,28 @@ async function HoldingsContent({ searchParams }: { searchParams: Promise<SP> }) 
                 </span>
               </span>
             </td>
+            <td className="px-3 py-[11px] text-right">{fmtInt(r.accounts)}</td>
             <td className="px-3 py-[11px] text-right font-extrabold">{fmtInt(r.total_qty)}</td>
-            <td className="px-3 py-[11px] text-[11px] text-muted">{r.state_norm}</td>
+            <td className="px-3 py-[11px]">
+              <span
+                className="block max-w-[190px] truncate text-[11px] text-muted"
+                title={r.states}
+              >
+                {r.states}
+              </span>
+            </td>
             <td className="px-3 py-[11px] font-mono text-[11px] text-[#a12917]">
               {r.validation_flags ?? ""}
+            </td>
+            <td className="px-3 py-[11px] text-right font-mono text-[11px]">
+              {fmtInt(r.companies_held)}
             </td>
           </tr>
         ))}
         {rows.length === 0 && (
           <tr>
-            <td colSpan={6} className="px-3 py-6 text-center text-muted">
-              No positions match these filters.
+            <td colSpan={9} className="px-3 py-6 text-center text-muted">
+              No investor-company relationships match these filters.
             </td>
           </tr>
         )}
