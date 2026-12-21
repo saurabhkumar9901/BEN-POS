@@ -7,7 +7,11 @@ import path from "node:path";
 // View definitions mirror src/benpos/db.py — keep both in sync.
 
 export function processedRoot(): string {
-  return path.resolve(process.cwd(), "..", "processed").split(path.sep).join("/");
+  const override = process.env.BENPOS_PROCESSED_DIR;
+  const root = override
+    ? path.resolve(override)
+    : path.resolve(process.cwd(), "..", "processed");
+  return root.split(path.sep).join("/");
 }
 
 export function hasHoldingsScreener(): boolean {
@@ -16,7 +20,7 @@ export function hasHoldingsScreener(): boolean {
 
 function has(rel: string): boolean {
   try {
-    return fs.existsSync(path.join(process.cwd(), "..", "processed", rel));
+    return fs.existsSync(path.join(processedRoot(), rel));
   } catch {
     return false;
   }
@@ -25,7 +29,7 @@ function has(rel: string): boolean {
 function csvHeader(rel: string): string[] {
   try {
     const first = fs
-      .readFileSync(path.join(process.cwd(), "..", "processed", rel), "utf8")
+      .readFileSync(path.join(processedRoot(), rel), "utf8")
       .split(/\r?\n/, 1)[0];
     return first
       .split(",")
@@ -76,7 +80,7 @@ const IDENTITY_MAP_SQL =
   ") m ON m.source_key = s.source_key";
 
 function hasSnapshotFiles(): boolean {
-  const base = path.join(process.cwd(), "..", "processed", "holdings_snapshot");
+  const base = path.join(processedRoot(), "holdings_snapshot");
   try {
     for (const d of fs.readdirSync(base, { withFileTypes: true })) {
       if (
@@ -94,7 +98,7 @@ function hasSnapshotFiles(): boolean {
 }
 
 function hasMovementFiles(fname: string): boolean {
-  const base = path.join(process.cwd(), "..", "processed", "holdings_movements");
+  const base = path.join(processedRoot(), "holdings_movements");
   try {
     for (const fd of fs.readdirSync(base, { withFileTypes: true })) {
       if (!fd.isDirectory() || !fd.name.startsWith("from_date=")) continue;
@@ -312,7 +316,7 @@ export function bustViewCache(): void {
 function probe(): Probe {
   if (probeCache) return probeCache;
   const out: Probe = { uni: false, safe: false, fullNsdl: false, fullCdsl: false };
-  const root = path.join(process.cwd(), "..", "processed");
+  const root = processedRoot();
   try {
     for (const dateDir of fs.readdirSync(root, { withFileTypes: true })) {
       if (!dateDir.isDirectory() || !dateDir.name.startsWith("benpos_date=")) continue;

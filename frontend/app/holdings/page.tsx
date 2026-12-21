@@ -12,6 +12,7 @@ import { DataTable, PageLink, SectionHeading } from "@/components/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MultiSelect } from "@/components/MultiSelect";
+import { CompanyScreener } from "./company-screener";
 
 type SP = { [k: string]: string | string[] | undefined };
 
@@ -49,6 +50,23 @@ function SortLink({
   );
 }
 
+function HoldingsTabs({ active }: { active: "relationships" | "companies" }) {
+  const cls = (on: boolean) =>
+    `inline-flex h-9 items-center border-2 border-ink px-4 font-mono text-[11px] font-extrabold tracking-wider uppercase ${
+      on ? "bg-ink text-lime" : "bg-panel hover:bg-lime hover:text-ink"
+    }`;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Link href="/holdings" className={cls(active === "relationships")}>
+        Relationships
+      </Link>
+      <Link href="/holdings?tab=companies" className={cls(active === "companies")}>
+        Companies
+      </Link>
+    </div>
+  );
+}
+
 export default function HoldingsPage({ searchParams }: { searchParams: Promise<SP> }) {
   return (
     <Suspense fallback={<p className="py-10 font-mono text-sm text-muted">Loading holdings…</p>}>
@@ -59,6 +77,15 @@ export default function HoldingsPage({ searchParams }: { searchParams: Promise<S
 
 async function HoldingsContent({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
+  const tabRaw = Array.isArray(sp.tab) ? sp.tab[0] : sp.tab;
+  if (tabRaw === "companies") {
+    return (
+      <div className="space-y-4 pt-6">
+        <HoldingsTabs active="companies" />
+        <CompanyScreener sp={sp} />
+      </div>
+    );
+  }
   const get = (k: string) => {
     const v = sp[k];
     return Array.isArray(v) ? v[0] : v ?? "";
@@ -145,6 +172,7 @@ async function HoldingsContent({ searchParams }: { searchParams: Promise<SP> }) 
 
   return (
     <div className="space-y-4 pt-6">
+      <HoldingsTabs active="relationships" />
       <SectionHeading
         number="03"
         kicker="HOLDINGS SCREENER"
