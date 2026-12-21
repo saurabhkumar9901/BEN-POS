@@ -38,6 +38,8 @@ export async function GET(request: Request) {
   if (maxDuration.error) return Response.json({ error: maxDuration.error }, { status: 400 });
   const minReentries = numParam(sp, "minReentries");
   if (minReentries.error) return Response.json({ error: minReentries.error }, { status: 400 });
+  const minStreak = numParam(sp, "minStreak");
+  if (minStreak.error) return Response.json({ error: minStreak.error }, { status: 400 });
 
   const page = Math.max(1, Number(sp.get("page") ?? "1") || 1);
   const pageSize = Math.min(100, Math.max(1, Number(sp.get("pageSize") ?? "50") || 50));
@@ -58,6 +60,8 @@ export async function GET(request: Request) {
       minDelta: minDelta.value,
       minDuration: minDuration.value,
       maxDuration: maxDuration.value,
+      durationBand: listOf(sp, "durationBand"),
+      minStreak: minStreak.value,
       minReentries: minReentries.value,
       confidence: listOf(sp, "confidence"),
       keyType: listOf(sp, "keyType"),

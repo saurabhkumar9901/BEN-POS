@@ -14,6 +14,7 @@ import { DataTable, PageLink, SectionHeading } from "@/components/ui";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { MultiSelect } from "@/components/MultiSelect";
+import { RunsDisclosure } from "@/components/movements/RunsDisclosure";
 
 type SP = { [k: string]: string | string[] | undefined };
 
@@ -27,6 +28,8 @@ const SORTS = [
   ["to", "To qty"],
   ["status", "Status"],
   ["duration", "Duration"],
+  ["accum", "Accum streak"],
+  ["reduce", "Reduce streak"],
   ["reentries", "Re-entries"],
 ] as const;
 
@@ -44,6 +47,12 @@ const DIRECTION_CLASS: Record<string, string> = {
   reduce: "border-[#b54008] bg-[#ffe9d6] text-[#8a3006]",
   entry: "border-[#2c6e49] bg-[#dff3e4] text-[#1c4a30]",
   increase: "border-[#2c6e49] bg-[#e6f5e9] text-[#1c4a30]",
+};
+
+const BAND_CLASS: Record<string, string> = {
+  recent: "border-[#8a6d1f] bg-[#fff4d6] text-[#6b5211]",
+  medium: "border-[#2849c5] bg-[#e3e9ff] text-[#1b328f]",
+  long: "border-[#2c6e49] bg-[#dff3e4] text-[#1c4a30]",
 };
 
 function fmtQty(v: number | null | undefined): string {
@@ -143,6 +152,8 @@ async function MovementsContent({ searchParams }: { searchParams: Promise<SP> })
     minDelta: minDeltaRaw ?? 0,
     minDuration: optNum("minDuration"),
     maxDuration: optNum("maxDuration"),
+    durationBand: list("durationBand"),
+    minStreak: optNum("minStreak"),
     minReentries: optNum("minReentries"),
     includeUnchanged: get("includeUnchanged") === "1",
     sort: get("sort") || "delta",
@@ -162,6 +173,8 @@ async function MovementsContent({ searchParams }: { searchParams: Promise<SP> })
     minDelta: f.minDelta,
     minDuration: f.minDuration,
     maxDuration: f.maxDuration,
+    durationBand: f.durationBand,
+    minStreak: f.minStreak,
     minReentries: f.minReentries,
     confidence: f.confidence,
     keyType: f.keyType,
@@ -185,6 +198,8 @@ async function MovementsContent({ searchParams }: { searchParams: Promise<SP> })
   if (f.minDelta !== 0) base.set("minDelta", String(f.minDelta));
   if (f.minDuration !== undefined) base.set("minDuration", String(f.minDuration));
   if (f.maxDuration !== undefined) base.set("maxDuration", String(f.maxDuration));
+  if (f.durationBand.length) base.set("durationBand", f.durationBand.join(","));
+  if (f.minStreak !== undefined) base.set("minStreak", String(f.minStreak));
   if (f.minReentries !== undefined) base.set("minReentries", String(f.minReentries));
   if (f.includeUnchanged) base.set("includeUnchanged", "1");
   base.set("sort", f.sort);
@@ -316,6 +331,18 @@ async function MovementsContent({ searchParams }: { searchParams: Promise<SP> })
             className="min-w-[180px]"
           />
           <MultiSelect
+            name="durationBand"
+            label="Duration band"
+            options={[
+              { value: "recent", label: "Recent (1–4 snapshots)" },
+              { value: "medium", label: "Medium (5–12 snapshots)" },
+              { value: "long", label: "Long (13+ snapshots)" },
+            ]}
+            defaultValue={f.durationBand}
+            placeholder="Any duration band"
+            className="min-w-[190px]"
+          />
+          <MultiSelect
             name="confidence"
             label="Confidence"
             options={[
@@ -376,6 +403,14 @@ async function MovementsContent({ searchParams }: { searchParams: Promise<SP> })
             inputMode="numeric"
             className="w-[140px]"
           />
+          <Input
+            name="minStreak"
+            defaultValue={f.minStreak !== undefined && f.minStreak > 1 ? String(f.minStreak) : ""}
+            placeholder="Min streak (2+)"
+            inputMode="numeric"
+            title="Minimum consecutive accumulation or reduction snapshots; leave empty or 1 for all rows"
+            className="w-[150px]"
+          />
           {view === "positions" && (
             <label className="flex h-9 cursor-pointer items-center gap-2 border border-panel px-3 font-mono text-[10px] font-bold tracking-wider text-panel uppercase">
               <input
@@ -401,7 +436,8 @@ async function MovementsContent({ searchParams }: { searchParams: Promise<SP> })
       </form>
       <div className="border border-ink bg-panel px-[13px] py-[10px] font-mono text-[9px] text-muted">
         SNAPSHOT PAIR · CLASSIFIED ON CA-ADJUSTED QTY · MIN % AND MIN Δ ARE ANDED · ENTRIES/EXITS
-        IGNORE THRESHOLDS
+        IGNORE THRESHOLDS · STREAKS RECOMPUTED FROM HISTORY FOR CUSTOM THRESHOLDS · DURATION
+        BANDS: RECENT 1–4 / MEDIUM 5–12 / LONG 13+ SNAPSHOTS
         <br />
         COVERAGE: {fmtInt(result.coverage.companies_from)} COMPANIES ON {result.from} ·{" "}
         {fmtInt(result.coverage.companies_to)} ON {result.to} ·{" "}
@@ -437,6 +473,11 @@ async function MovementsContent({ searchParams }: { searchParams: Promise<SP> })
               "Δ %",
               "Status",
               "Duration (days)",
+              "Duration band",
+              "Accum streak",
+              "Reduce streak",
+              "Last entry",
+              "Last exit",
               "Re-entries",
               "Link",
             ]}
@@ -504,8 +545,48 @@ async function MovementsContent({ searchParams }: { searchParams: Promise<SP> })
                   >
                     {r.duration_days == null ? "—" : fmtInt(r.duration_days)}
                   </td>
+                  <td className="px-3 py-[11px]">
+                    {r.duration_band ? (
+                      <span
+                        className={`inline-flex border px-[6px] py-1 font-mono text-[8px] font-extrabold uppercase ${
+                          BAND_CLASS[r.duration_band] ?? ""
+                        }`}
+                      >
+                        {r.duration_band}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[11px] text-muted">—</span>
+                    )}
+                  </td>
                   <td className="px-3 py-[11px] text-right font-mono text-[11px]">
-                    {fmtInt(r.reentry_count)}
+                    {r.accum_streak > 0 ? (
+                      <span className="font-extrabold text-[#1c4a30]">
+                        {fmtInt(r.accum_streak)}
+                      </span>
+                    ) : (
+                      <span className="text-muted">0</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-[11px] text-right font-mono text-[11px]">
+                    {r.reduce_streak > 0 ? (
+                      <span className="font-extrabold text-[#8a3006]">
+                        {fmtInt(r.reduce_streak)}
+                      </span>
+                    ) : (
+                      <span className="text-muted">0</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-[11px] font-mono text-[10px]">
+                    {r.last_entry_date ?? "—"}
+                  </td>
+                  <td className="px-3 py-[11px] font-mono text-[10px]">
+                    {r.last_exit_date ?? "—"}
+                  </td>
+                  <td className="px-3 py-[11px] font-mono text-[11px]">
+                    <div className="text-right">{fmtInt(r.reentry_count)}</div>
+                    {r.reentry_count > 0 && (
+                      <RunsDisclosure investorKey={r.investor_key} isin={r.isin} />
+                    )}
                   </td>
                   <td className="px-3 py-[11px]">
                     <PageLink href={`/shareholders/${r.investor_key}`}>Profile →</PageLink>
@@ -515,7 +596,7 @@ async function MovementsContent({ searchParams }: { searchParams: Promise<SP> })
             })}
             {posRows.length === 0 && (
               <tr>
-                <td colSpan={11} className="px-3 py-6 text-center text-muted">
+                <td colSpan={16} className="px-3 py-6 text-center text-muted">
                   No movements match these filters.
                 </td>
               </tr>

@@ -1153,6 +1153,9 @@ export const MOVEMENT_STATUSES = [
 ] as const;
 export type MovementStatus = (typeof MOVEMENT_STATUSES)[number];
 
+export const MOVEMENT_DURATION_BANDS = ["recent", "medium", "long"] as const;
+export type MovementDurationBand = (typeof MOVEMENT_DURATION_BANDS)[number];
+
 export type MovementsCoverage = {
   companies_from: number;
   companies_to: number;
@@ -1178,6 +1181,7 @@ export type MovementPositionRow = {
   status: MovementStatus;
   duration_days: number | null;
   duration_snapshots: number | null;
+  duration_band: MovementDurationBand | null;
   reentry_count: number;
   last_entry_date: string | null;
   last_exit_date: string | null;
@@ -1216,6 +1220,8 @@ export type MovementFilter = {
   minDelta?: number;
   minDuration?: number;
   maxDuration?: number;
+  durationBand?: string[];
+  minStreak?: number;
   minReentries?: number;
   confidence?: string[];
   keyType?: string[];
@@ -1272,6 +1278,8 @@ const MOVEMENT_SORTS: Record<string, string> = {
   to: "cur_qty_raw",
   status: "status",
   duration: "duration_days",
+  accum: "accum_streak",
+  reduce: "reduce_streak",
   reentries: "reentry_count",
 };
 
@@ -1334,10 +1342,12 @@ export async function movementsExplorer(f: MovementFilter): Promise<MovementsRes
   const minDuration = f.minDuration;
   const maxDuration = f.maxDuration;
   const minReentries = f.minReentries;
+  const minStreak = f.minStreak;
   for (const [name, v] of [
     ["minDuration", minDuration],
     ["maxDuration", maxDuration],
     ["minReentries", minReentries],
+    ["minStreak", minStreak],
   ] as const) {
     if (v !== undefined && (!Number.isFinite(v) || v < 0)) {
       throw new MovementQueryError(`${name} must be a non-negative number`);
@@ -1351,6 +1361,9 @@ export async function movementsExplorer(f: MovementFilter): Promise<MovementsRes
   );
   const isins = selected(f.isin);
   const sectors = selected(f.sector);
+  const durationBands = selected(f.durationBand).filter((v) =>
+    (MOVEMENT_DURATION_BANDS as readonly string[]).includes(v)
+  );
   const confidence = selected(f.confidence).filter((v) =>
     ["high", "medium", "low"].includes(v)
   );
@@ -1361,12 +1374,14 @@ export async function movementsExplorer(f: MovementFilter): Promise<MovementsRes
   const includeUnchanged = Boolean(f.includeUnchanged);
   const datesAsc = [...dates].sort();
   const consecutive = datesAsc.indexOf(to) === datesAsc.indexOf(from) + 1;
-  // Precomputed pairs hold rows changed at the default 5% threshold. Stricter
-  // thresholds can reclassify those rows; looser thresholds or unchanged rows
-  // need the exact-date snapshot join.
+  const customThresholds = minPct !== 5 || minDelta !== 0;
+  // Precomputed pairs hold rows changed at the default 5% threshold and
+  // default streaks. Custom thresholds reclassify and recompute streaks from
+  // snapshot history; looser thresholds or unchanged rows need the exact-date
+  // snapshot join.
   const usePrecomputed =
     consecutive &&
-    minPct >= 5 &&
+    !customThresholds &&
     (view === "rotation" ||
       (!includeUnchanged && !types.includes("UNCHANGED")));
 
@@ -1414,6 +1429,12 @@ classified AS (
              THEN (cur_qty_adj - prev_qty_adj) * 100.0 / prev_qty_adj
          END AS delta_pct,
          duration_days, duration_snapshots,
+         CASE
+           WHEN duration_snapshots IS NULL THEN NULL
+           WHEN duration_snapshots >= 13 THEN 'long'
+           WHEN duration_snapshots >= 5 THEN 'medium'
+           ELSE 'recent'
+         END AS duration_band,
          COALESCE(reentry_count, 0) AS reentry_count,
          last_entry_date, last_exit_date,
          COALESCE(accum_streak, 0) AS accum_streak,
@@ -1421,6 +1442,62 @@ classified AS (
          sector
   FROM reclassified
 )`;
+
+  // Custom thresholds recompute streaks over the full observed snapshot
+  // history ending at the pair's to_date. At defaults we reuse the snapshot's
+  // precomputed 5%/0 streaks.
+  const exactStreakCte = customThresholds
+    ? `,
+streak_source AS (
+  SELECT benpos_date, investor_key, isin, qty_adj, duration_snapshots,
+         LAG(qty_adj) OVER w AS prev_qty_adj,
+         LAG(duration_snapshots) OVER w AS prev_duration_snapshots
+  FROM holdings_snapshot
+  WHERE is_active AND benpos_date <= DATE '${tq}'
+  WINDOW w AS (PARTITION BY investor_key, isin ORDER BY benpos_date)
+),
+streak_steps AS (
+  SELECT *,
+         CASE
+           WHEN prev_qty_adj IS NOT NULL
+                AND prev_duration_snapshots IS NOT NULL
+                AND duration_snapshots = prev_duration_snapshots + 1
+                AND prev_qty_adj > 0
+             THEN CASE
+               WHEN qty_adj > prev_qty_adj
+                    AND (qty_adj - prev_qty_adj) * 100.0 / prev_qty_adj >= ${pct}
+                    AND (qty_adj - prev_qty_adj) >= ${delta} THEN 'ACCUMULATION'
+               WHEN qty_adj < prev_qty_adj
+                    AND (prev_qty_adj - qty_adj) * 100.0 / prev_qty_adj >= ${pct}
+                    AND (prev_qty_adj - qty_adj) >= ${delta} THEN 'REDUCTION'
+               ELSE 'OTHER'
+             END
+           ELSE 'OTHER'
+         END AS step_status
+  FROM streak_source
+),
+streak_lagged AS (
+  SELECT *,
+         LAG(step_status) OVER (PARTITION BY investor_key, isin ORDER BY benpos_date) AS prev_step_status
+  FROM streak_steps
+),
+streak_grouped AS (
+  SELECT *,
+         SUM(CASE WHEN step_status IS DISTINCT FROM prev_step_status THEN 1 ELSE 0 END)
+           OVER (PARTITION BY investor_key, isin ORDER BY benpos_date) AS grp
+  FROM streak_lagged
+),
+streaks AS (
+  SELECT benpos_date, investor_key, isin,
+         CASE WHEN step_status = 'ACCUMULATION' THEN
+           CAST(COUNT(*) OVER (PARTITION BY investor_key, isin, grp ORDER BY benpos_date) AS BIGINT)
+         ELSE CAST(0 AS BIGINT) END AS accum_streak,
+         CASE WHEN step_status = 'REDUCTION' THEN
+           CAST(COUNT(*) OVER (PARTITION BY investor_key, isin, grp ORDER BY benpos_date) AS BIGINT)
+         ELSE CAST(0 AS BIGINT) END AS reduce_streak
+  FROM streak_grouped
+)`
+    : "";
 
   const exactCte = `
 WITH both_companies AS (
@@ -1444,7 +1521,7 @@ keys AS (
   SELECT isin, investor_key FROM prev
   UNION
   SELECT isin, investor_key FROM cur
-),
+)${exactStreakCte},
 joined AS (
   SELECT k.isin, k.investor_key,
          p.qty_raw AS prev_qty_raw, p.qty_adj AS prev_qty_adj,
@@ -1460,15 +1537,19 @@ joined AS (
          c.reentry_count AS cur_reentry_count,
          c.run_start_date AS cur_run_start_date,
          c.last_exit_date AS cur_last_exit_date,
-         c.accum_streak AS cur_accum_streak,
-         c.reduce_streak AS cur_reduce_streak,
+         ${customThresholds ? "st.accum_streak" : "c.accum_streak"} AS cur_accum_streak,
+         ${customThresholds ? "st.reduce_streak" : "c.reduce_streak"} AS cur_reduce_streak,
          COALESCE(c.holder, p.holder) AS holder,
          COALESCE(c.company_name, p.company_name) AS company_name,
          COALESCE(c.identity_confidence, p.identity_confidence) AS identity_confidence,
          COALESCE(c.key_type, p.key_type) AS key_type
   FROM keys k
   LEFT JOIN prev p ON p.isin = k.isin AND p.investor_key = k.investor_key
-  LEFT JOIN cur c ON c.isin = k.isin AND c.investor_key = k.investor_key
+  LEFT JOIN cur c ON c.isin = k.isin AND c.investor_key = k.investor_key${
+    customThresholds
+      ? `\n  LEFT JOIN streaks st ON st.isin = k.isin AND st.investor_key = k.investor_key AND st.benpos_date = DATE '${tq}'`
+      : ""
+  }
 ),
 classified_raw AS (
   SELECT DATE '${fq}' AS from_date,
@@ -1523,7 +1604,14 @@ classified_raw AS (
   FROM joined
 ),
 classified AS (
-  SELECT c.*, COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector
+  SELECT c.*,
+         COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector,
+         CASE
+           WHEN c.duration_snapshots IS NULL THEN NULL
+           WHEN c.duration_snapshots >= 13 THEN 'long'
+           WHEN c.duration_snapshots >= 5 THEN 'medium'
+           ELSE 'recent'
+         END AS duration_band
   FROM classified_raw c
   LEFT JOIN company_meta cm ON cm.isin = c.isin
 )`;
@@ -1555,8 +1643,18 @@ classified AS (
   if (maxDuration !== undefined) {
     where.push(`duration_days <= ${Math.floor(maxDuration)}`);
   }
+  if (durationBands.length) {
+    where.push(
+      `duration_band IN (${durationBands.map((v) => `'${esc(v)}'`).join(", ")})`
+    );
+  }
   if (minReentries !== undefined) {
     where.push(`reentry_count >= ${Math.floor(minReentries)}`);
+  }
+  // minStreak=1 is the neutral default (all rows); 2+ keeps only rows whose
+  // current accumulation or reduction streak is at least that long.
+  if (minStreak !== undefined && minStreak > 1) {
+    where.push(`GREATEST(accum_streak, reduce_streak) >= ${Math.floor(minStreak)}`);
   }
 
   const coveragePromise = movementCoverage(from, to);
@@ -1665,7 +1763,7 @@ LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
 SELECT from_date, to_date, investor_key, isin, company_name, holder, sector,
        identity_confidence, key_type, prev_qty_raw, cur_qty_raw,
        prev_qty_adj, cur_qty_adj, delta_qty_adj, delta_pct, status,
-       duration_days, duration_snapshots, reentry_count,
+       duration_days, duration_snapshots, duration_band, reentry_count,
        last_entry_date, last_exit_date, accum_streak, reduce_streak,
        COUNT(*) OVER() AS _total
 FROM classified ${w}
@@ -1716,5 +1814,88 @@ async function movementCoverage(from: string, to: string): Promise<MovementsCove
     companies_from: Number(r?.companies_from ?? 0),
     companies_to: Number(r?.companies_to ?? 0),
     companies_both: Number(r?.companies_both ?? 0),
+  };
+}
+
+export type MovementRun = {
+  start_date: string;
+  end_date: string;
+  snapshots: number;
+  gap_dates: string[];
+  current: boolean;
+};
+
+export type MovementRunsResult = {
+  investor_key: string;
+  isin: string;
+  company_name: string | null;
+  runs: MovementRun[];
+  reentry_count: number;
+};
+
+export async function movementRuns(
+  investorKey: string,
+  isin: string
+): Promise<MovementRunsResult> {
+  const keyq = esc(investorKey);
+  const isinq = esc(isin);
+  const rows = await query<{
+    benpos_date: string;
+    active: boolean | number;
+    company_name: string | null;
+  }>(
+    `WITH company_dates AS (
+       SELECT DISTINCT benpos_date FROM holdings_snapshot WHERE isin = '${isinq}'
+     ),
+     company AS (
+       SELECT MAX(company_name) AS company_name
+       FROM holdings_snapshot WHERE isin = '${isinq}'
+     )
+     SELECT d.benpos_date,
+            COALESCE(s.is_active, FALSE) AS active,
+            c.company_name AS company_name
+     FROM company_dates d
+     CROSS JOIN company c
+     LEFT JOIN holdings_snapshot s
+       ON s.isin = '${isinq}'
+      AND s.investor_key = '${keyq}'
+      AND s.benpos_date = d.benpos_date
+     ORDER BY d.benpos_date`,
+    600_000
+  );
+
+  const runs: MovementRun[] = [];
+  let open: MovementRun | null = null;
+  let last: MovementRun | null = null;
+  for (const row of rows) {
+    const date = String(row.benpos_date).slice(0, 10);
+    if (Boolean(row.active)) {
+      if (open) {
+        open.end_date = date;
+        open.snapshots += 1;
+      } else {
+        open = {
+          start_date: date,
+          end_date: date,
+          snapshots: 1,
+          gap_dates: [],
+          current: false,
+        };
+        runs.push(open);
+        last = open;
+      }
+    } else {
+      open = null;
+      if (last) last.gap_dates.push(date);
+    }
+  }
+  if (open) open.current = true;
+
+  return {
+    investor_key: investorKey,
+    isin,
+    company_name: rows[0]?.company_name == null ? null : String(rows[0].company_name),
+    runs,
+    reentry_count: Math.max(runs.length - 1, 0),
   };
 }
