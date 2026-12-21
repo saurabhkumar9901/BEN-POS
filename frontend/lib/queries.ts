@@ -30,27 +30,50 @@ export type HolderRow = {
   identity_confidence: string | null;
 };
 
+export type SearchShareholderRow = {
+  investor_key: string;
+  name: string | null;
+  current_companies: number;
+  historical_companies: number;
+  accounts: number;
+  first_seen: string | null;
+  last_seen: string | null;
+  total_qty: number;
+  identity_confidence: string | null;
+  key_type: string | null;
+};
+
 export type CurrentPortfolioRow = {
   benpos_date: string;
   isin: string;
   company_name: string | null;
   sector: string;
+  industry: string;
   depository: string | null;
   total_qty: number;
+  accounts: number;
   validation_flags: string | null;
+  move_status: string | null;
+  delta_qty: number | null;
+  delta_pct: number | null;
+  accum_streak: number | null;
+  reduce_streak: number | null;
 };
 
 export type HistoricalPortfolioRow = {
   isin: string;
   company_name: string | null;
   sector: string;
+  industry: string;
   active: boolean;
   status: "current" | "exited" | "reentered";
   first_seen: string;
   last_seen: string;
   duration_days: number;
   snapshots_observed: number;
+  entry_count: number;
   latest_qty: number;
+  accounts: number;
   depository: string | null;
   validation_flags: string | null;
 };
@@ -59,6 +82,42 @@ export type SectorExposureRow = {
   sector: string;
   company_count: number;
   pct: number;
+  industries: string[];
+  companies: string[];
+};
+
+export type NameVariantRow = {
+  name: string;
+  observations: number;
+  first_seen: string | null;
+  last_seen: string | null;
+};
+
+export type LinkedIdentityRow = {
+  source_key: string;
+  match_method: string;
+  match_confidence: string;
+};
+
+export type AccountRow = {
+  suffix: string;
+  depository: string | null;
+  companies: number;
+  total_qty: number;
+  first_seen: string | null;
+  last_seen: string | null;
+  sources: string | null;
+};
+
+export type PortfolioMetrics = {
+  breadth: number;
+  breadth_bucket: string;
+  sector_hhi: number;
+  concentration_label: string;
+  top_sector: string | null;
+  top_sector_pct: number;
+  accounts: number;
+  depositories: number;
 };
 
 export const COMPANY_BEHAVIOURS = ["growth", "accumulation", "churn", "stability"] as const;
@@ -224,42 +283,151 @@ export async function topHolders(
   return { rows, total };
 }
 
-export async function searchShareholders(q: string, limit = 50) {
+const SEARCH_SORTS: Record<string, string> = {
+  name: "name",
+  current: "current_companies",
+  historical: "historical_companies",
+  accounts: "accounts",
+  qty: "total_qty",
+  first_seen: "first_seen",
+  last_seen: "last_seen",
+};
+
+export async function resolveCanonicalKey(key: string): Promise<string> {
+  if (!/^ik_[0-9a-f]{16}$/.test(key)) return key;
+  const rows = await query<{ canonical_key: string }>(
+    `SELECT canonical_key FROM investor_identity_map WHERE source_key = '${esc(key)}' LIMIT 1`
+  );
+  return rows[0]?.canonical_key ?? key;
+}
+
+export async function searchShareholders(
+  q: string,
+  limit = 50,
+  sort = "historical",
+  dir = "desc"
+): Promise<SearchShareholderRow[]> {
   const needle = esc(q.trim());
   if (needle.length < 2) return [];
-  return query<{
-    investor_key: string;
-    name: string | null;
-    n_companies: number;
-    total_qty: number;
-    identity_confidence: string | null;
-  }>(
-    `SELECT investor_key, MAX(holder1) AS name, ` +
-      `COUNT(DISTINCT isin) AS n_companies, SUM(total_qty) AS total_qty, ` +
-      `MAX(identity_confidence) AS identity_confidence ` +
-      `FROM holdings_display WHERE holder1 ILIKE '%${needle}%' OR investor_key = '${needle}' ` +
-      `GROUP BY investor_key ORDER BY total_qty DESC NULLS LAST LIMIT ${Math.min(200, limit)}`
+  const sortExpr = SEARCH_SORTS[sort] ?? SEARCH_SORTS.historical;
+  const d = dir === "asc" ? "ASC" : "DESC";
+  return query<SearchShareholderRow>(
+    `WITH base AS (` +
+      `  SELECT COALESCE(m.canonical_key, h.investor_key) AS investor_key, ` +
+      `         h.investor_key AS source_key, h.holder1, h.isin, h.benpos_date, ` +
+      `         h.account_id, h.total_qty, ` +
+      `         CASE WHEN h.investor_key = COALESCE(m.canonical_key, h.investor_key) ` +
+      `              THEN h.holder1 END AS canonical_name, ` +
+      `         CASE WHEN h.investor_key = COALESCE(m.canonical_key, h.investor_key) ` +
+      `              THEN COALESCE(m.match_confidence, h.identity_confidence) END AS identity_confidence, ` +
+      `         CASE WHEN h.investor_key = COALESCE(m.canonical_key, h.investor_key) ` +
+      `              THEN h.key_type END AS key_type, ` +
+      `         h.identity_confidence AS raw_confidence, h.key_type AS raw_key_type ` +
+      `  FROM holdings h LEFT JOIN investor_identity_map m ON m.source_key = h.investor_key` +
+      `), latest AS (SELECT MAX(CAST(benpos_date AS DATE)) AS d FROM holdings), ` +
+      `matched AS (` +
+      `  SELECT DISTINCT investor_key FROM base ` +
+      `  WHERE holder1 ILIKE '%${needle}%' OR source_key = '${needle}' OR investor_key = '${needle}'` +
+      `), agg AS (` +
+      `  SELECT b.investor_key, COALESCE(MAX(b.canonical_name), MAX(b.holder1)) AS name, ` +
+      `    COUNT(DISTINCT CASE WHEN CAST(b.benpos_date AS DATE) = (SELECT d FROM latest) THEN b.isin END) AS current_companies, ` +
+      `    COUNT(DISTINCT b.isin) AS historical_companies, ` +
+      `    COUNT(DISTINCT b.account_id) AS accounts, ` +
+      `    MIN(CAST(b.benpos_date AS DATE)) AS first_seen, ` +
+      `    MAX(CAST(b.benpos_date AS DATE)) AS last_seen, ` +
+      `    SUM(b.total_qty) AS total_qty, ` +
+      `    COALESCE(MAX(b.identity_confidence), MAX(b.raw_confidence)) AS identity_confidence, ` +
+      `    COALESCE(MAX(b.key_type), MAX(b.raw_key_type)) AS key_type ` +
+      `  FROM base b JOIN matched mm ON mm.investor_key = b.investor_key ` +
+      `  GROUP BY b.investor_key` +
+      `) ` +
+      `SELECT * FROM agg ORDER BY ${sortExpr} ${d} NULLS LAST, investor_key ` +
+      `LIMIT ${Math.min(200, limit)}`
   );
 }
 
+type HistoryRow = HistoricalPortfolioRow & {
+  move_status: string | null;
+  delta_qty: number | null;
+  delta_pct: number | null;
+  accum_streak: number | null;
+  reduce_streak: number | null;
+};
+
+type ProfileIdentity = {
+  investor_key: string;
+  name: string | null;
+  identity_confidence: string | null;
+  key_type: string | null;
+  first_seen: string | null;
+  last_seen: string | null;
+  snapshots_observed: number;
+  match_method: string;
+  depositories: string | null;
+  accounts: number;
+};
+
 export async function shareholderProfile(key: string) {
-  const k = esc(key);
-  const [historicalPortfolio, identity] = await Promise.all([
-    query<HistoricalPortfolioRow>(
-      `WITH me AS (` +
-        `  SELECT CAST(benpos_date AS DATE) AS benpos_date, isin, ` +
-        `         MAX(company_name) AS company_name, ` +
-        `         SUM(total_qty) AS qty, ` +
-        `         STRING_AGG(DISTINCT depository, '+') AS depository, ` +
-        `         NULLIF(STRING_AGG(DISTINCT NULLIF(validation_flags, ''), ';'), '') AS validation_flags ` +
-        `  FROM holdings_display WHERE investor_key = '${k}' ` +
-        `  GROUP BY CAST(benpos_date AS DATE), isin` +
+  const canonical = await resolveCanonicalKey(key);
+  const ck = esc(canonical);
+  const sources = await query<LinkedIdentityRow>(
+    `SELECT source_key, match_method, match_confidence ` +
+      `FROM investor_identity_map WHERE canonical_key = '${ck}' ` +
+      `ORDER BY (source_key = '${ck}') DESC, source_key`
+  );
+  if (!sources.length) {
+    return {
+      identity: null as ProfileIdentity | null,
+      currentPortfolio: [] as CurrentPortfolioRow[],
+      historicalPortfolio: [] as HistoricalPortfolioRow[],
+      sectorExposure: [] as SectorExposureRow[],
+      nameVariants: [] as NameVariantRow[],
+      linkedIdentities: [] as LinkedIdentityRow[],
+      accounts: [] as AccountRow[],
+      metrics: {
+        breadth: 0,
+        breadth_bucket: "—",
+        sector_hhi: 0,
+        concentration_label: "—",
+        top_sector: null,
+        top_sector_pct: 0,
+        accounts: 0,
+        depositories: 0,
+      },
+      resolved_from: key !== canonical ? key : null,
+    };
+  }
+  const sourceIn = sources.map((s) => `'${esc(s.source_key)}'`).join(", ");
+  const linkedIdentities = sources
+    .filter((s) => s.source_key !== canonical)
+    .map((s) => ({
+      source_key: s.source_key,
+      match_method: s.match_method,
+      match_confidence: s.match_confidence,
+    }));
+  const selfMethod =
+    sources.find((s) => s.source_key === canonical)?.match_method ?? "pan";
+  const selfConfidence =
+    sources.find((s) => s.source_key === canonical)?.match_confidence ?? null;
+
+  const [historyRows, identityRows, nameVariants, accounts] = await Promise.all([
+    query<HistoryRow>(
+      `WITH src AS (SELECT DISTINCT investor_key FROM holdings WHERE investor_key IN (${sourceIn})), ` +
+        `me AS (` +
+        `  SELECT CAST(h.benpos_date AS DATE) AS benpos_date, h.isin, ` +
+        `         MAX(h.company_name) AS company_name, ` +
+        `         SUM(h.total_qty) AS qty, ` +
+        `         COUNT(DISTINCT h.account_id) AS accounts, ` +
+        `         STRING_AGG(DISTINCT h.depository, '+') AS depository, ` +
+        `         NULLIF(STRING_AGG(DISTINCT NULLIF(h.validation_flags, ''), ';'), '') AS validation_flags ` +
+        `  FROM holdings h WHERE h.investor_key IN (SELECT investor_key FROM src) ` +
+        `  GROUP BY CAST(h.benpos_date AS DATE), h.isin` +
         `), latest AS (` +
-        `  SELECT MAX(CAST(benpos_date AS DATE)) AS d FROM holdings_display` +
+        `  SELECT MAX(CAST(benpos_date AS DATE)) AS d FROM holdings` +
         `), date_seq AS (` +
         `  SELECT benpos_date, ` +
         `         LAG(benpos_date) OVER (ORDER BY benpos_date) AS prev_date ` +
-        `  FROM (SELECT DISTINCT CAST(benpos_date AS DATE) AS benpos_date FROM holdings_display)` +
+        `  FROM (SELECT DISTINCT CAST(benpos_date AS DATE) AS benpos_date FROM holdings)` +
         `), presence AS (` +
         `  SELECT DISTINCT isin, benpos_date FROM me` +
         `), runs AS (` +
@@ -270,18 +438,29 @@ export async function shareholderProfile(key: string) {
         `         ) THEN 1 ELSE 0 END) AS entry_count ` +
         `  FROM presence p JOIN date_seq ds ON ds.benpos_date = p.benpos_date ` +
         `  GROUP BY p.isin` +
+        `), moves AS (` +
+        `  SELECT CAST(s.benpos_date AS DATE) AS benpos_date, s.isin, ` +
+        `         MAX(s.status_default) AS status_default, ` +
+        `         MAX(s.delta_qty_adj) AS delta_qty, ` +
+        `         MAX(s.delta_pct) AS delta_pct, ` +
+        `         MAX(s.accum_streak) AS accum_streak, ` +
+        `         MAX(s.reduce_streak) AS reduce_streak ` +
+        `  FROM holdings_snapshot s WHERE s.investor_key IN (SELECT investor_key FROM src) ` +
+        `  GROUP BY CAST(s.benpos_date AS DATE), s.isin` +
         `), agg AS (` +
         `  SELECT m.isin, MAX(m.company_name) AS company_name, ` +
         `         MIN(m.benpos_date) AS first_seen, MAX(m.benpos_date) AS last_seen, ` +
         `         DATE_DIFF('day', MIN(m.benpos_date), MAX(m.benpos_date)) AS duration_days, ` +
         `         COUNT(*) AS snapshots_observed, ` +
         `         ARG_MAX(m.qty, m.benpos_date) AS latest_qty, ` +
+        `         ARG_MAX(m.accounts, m.benpos_date) AS accounts, ` +
         `         ARG_MAX(m.depository, m.benpos_date) AS depository, ` +
         `         ARG_MAX(m.validation_flags, m.benpos_date) AS validation_flags ` +
         `  FROM me m GROUP BY m.isin` +
         `) ` +
         `SELECT a.isin, a.company_name, ` +
         `       COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector, ` +
+        `       COALESCE(NULLIF(TRIM(cm.industry), ''), 'Unclassified') AS industry, ` +
         `       a.last_seen = (SELECT d FROM latest) AS active, ` +
         `       CASE ` +
         `         WHEN COALESCE(r.entry_count, 1) > 1 THEN 'reentered' ` +
@@ -289,59 +468,164 @@ export async function shareholderProfile(key: string) {
         `         ELSE 'exited' ` +
         `       END AS status, ` +
         `       a.first_seen, a.last_seen, a.duration_days, a.snapshots_observed, ` +
-        `       a.latest_qty, a.depository, a.validation_flags ` +
+        `       CAST(COALESCE(r.entry_count, 1) AS BIGINT) AS entry_count, ` +
+        `       a.latest_qty, a.accounts, a.depository, a.validation_flags, ` +
+        `       mv.status_default AS move_status, mv.delta_qty, mv.delta_pct, ` +
+        `       mv.accum_streak, mv.reduce_streak ` +
         `FROM agg a ` +
         `LEFT JOIN runs r ON r.isin = a.isin ` +
+        `LEFT JOIN moves mv ON mv.isin = a.isin AND mv.benpos_date = a.last_seen ` +
         `LEFT JOIN company_meta cm ON cm.isin = a.isin ` +
         `ORDER BY (a.last_seen = (SELECT d FROM latest)) DESC, ` +
         `         a.last_seen DESC, a.latest_qty DESC NULLS LAST, a.isin`
     ),
-    query<{
-      investor_key: string;
-      name: string | null;
-      identity_confidence: string | null;
-      key_type: string | null;
-      first_seen: string | null;
-      last_seen: string | null;
-      snapshots_observed: number;
-    }>(
-      `SELECT investor_key, MAX(holder1) AS name, ` +
-        `MAX(identity_confidence) AS identity_confidence, MAX(key_type) AS key_type, ` +
-        `MIN(CAST(benpos_date AS DATE)) AS first_seen, ` +
-        `MAX(CAST(benpos_date AS DATE)) AS last_seen, ` +
-        `COUNT(DISTINCT benpos_date) AS snapshots_observed ` +
-        `FROM holdings_display WHERE investor_key = '${k}' GROUP BY investor_key`
+    query<Omit<ProfileIdentity, "investor_key" | "match_method">>(
+      `SELECT COALESCE(MAX(CASE WHEN h.investor_key = '${ck}' THEN h.holder1 END), MAX(h.holder1)) AS name, ` +
+        `       MAX(h.identity_confidence) AS identity_confidence, ` +
+        `       COALESCE(MAX(CASE WHEN h.investor_key = '${ck}' THEN h.key_type END), MAX(h.key_type)) AS key_type, ` +
+        `       MIN(CAST(h.benpos_date AS DATE)) AS first_seen, ` +
+        `       MAX(CAST(h.benpos_date AS DATE)) AS last_seen, ` +
+        `       COUNT(DISTINCT h.benpos_date) AS snapshots_observed, ` +
+        `       STRING_AGG(DISTINCT h.depository, '+' ORDER BY h.depository) AS depositories, ` +
+        `       COUNT(DISTINCT h.account_id) AS accounts ` +
+        `FROM holdings h WHERE h.investor_key IN (${sourceIn})`
+    ),
+    query<NameVariantRow>(
+      `SELECT RTRIM(holder1, '. ') AS name, COUNT(*) AS observations, ` +
+        `       MIN(CAST(benpos_date AS DATE)) AS first_seen, ` +
+        `       MAX(CAST(benpos_date AS DATE)) AS last_seen ` +
+        `FROM holdings WHERE investor_key IN (${sourceIn}) ` +
+        `GROUP BY RTRIM(holder1, '. ') ` +
+        `ORDER BY observations DESC, name LIMIT 50`
+    ),
+    query<AccountRow>(
+      `WITH acc AS (` +
+        `  SELECT account_id, ` +
+        `         STRING_AGG(DISTINCT depository, '+' ORDER BY depository) AS depository, ` +
+        `         COUNT(DISTINCT isin) AS companies, ` +
+        `         CAST(SUM(total_qty) AS BIGINT) AS total_qty, ` +
+        `         MIN(CAST(benpos_date AS DATE)) AS first_seen, ` +
+        `         MAX(CAST(benpos_date AS DATE)) AS last_seen, ` +
+        `         STRING_AGG(DISTINCT source_file, ' · ' ORDER BY source_file) AS sources ` +
+        `  FROM holdings WHERE investor_key IN (${sourceIn}) ` +
+        `    AND account_id IS NOT NULL AND TRIM(account_id) <> '' ` +
+        `  GROUP BY account_id` +
+        `) ` +
+        `SELECT RIGHT(account_id, 4) AS suffix, depository, companies, total_qty, ` +
+        `       first_seen, last_seen, sources ` +
+        `FROM acc ORDER BY total_qty DESC NULLS LAST, suffix`
     ),
   ]);
-  const currentPortfolio: CurrentPortfolioRow[] = historicalPortfolio
+
+  const historicalPortfolio: HistoricalPortfolioRow[] = historyRows.map((r) => ({
+    isin: r.isin,
+    company_name: r.company_name,
+    sector: r.sector,
+    industry: r.industry,
+    active: r.active,
+    status: r.status,
+    first_seen: r.first_seen,
+    last_seen: r.last_seen,
+    duration_days: r.duration_days,
+    snapshots_observed: r.snapshots_observed,
+    entry_count: Number(r.entry_count ?? 1),
+    latest_qty: r.latest_qty,
+    accounts: Number(r.accounts ?? 0),
+    depository: r.depository,
+    validation_flags: r.validation_flags,
+  }));
+  const currentPortfolio: CurrentPortfolioRow[] = historyRows
     .filter((r) => r.active)
     .map((r) => ({
       benpos_date: r.last_seen,
       isin: r.isin,
       company_name: r.company_name,
       sector: r.sector,
+      industry: r.industry,
       depository: r.depository,
       total_qty: r.latest_qty,
+      accounts: Number(r.accounts ?? 0),
       validation_flags: r.validation_flags,
+      move_status: r.move_status,
+      delta_qty: r.delta_qty === null ? null : Number(r.delta_qty),
+      delta_pct: r.delta_pct === null ? null : Number(r.delta_pct),
+      accum_streak: r.accum_streak === null ? null : Number(r.accum_streak),
+      reduce_streak: r.reduce_streak === null ? null : Number(r.reduce_streak),
     }));
-  const sectorCounts = new Map<string, number>();
+
+  const sectorMap = new Map<
+    string,
+    { count: number; industries: Set<string>; companies: string[] }
+  >();
   for (const r of currentPortfolio) {
     const sector = r.sector || "Unclassified";
-    sectorCounts.set(sector, (sectorCounts.get(sector) ?? 0) + 1);
+    const industry = r.industry || "Unclassified";
+    const entry = sectorMap.get(sector) ?? {
+      count: 0,
+      industries: new Set<string>(),
+      companies: [],
+    };
+    entry.count += 1;
+    entry.industries.add(industry);
+    entry.companies.push(r.company_name ?? r.isin);
+    sectorMap.set(sector, entry);
   }
-  const sectorExposure: SectorExposureRow[] = Array.from(
-    sectorCounts,
-    ([sector, company_count]) => ({
-      sector,
-      company_count,
-      pct: currentPortfolio.length ? (company_count * 100) / currentPortfolio.length : 0,
-    })
-  ).sort((a, b) => b.company_count - a.company_count || a.sector.localeCompare(b.sector));
+  const sectorExposure: SectorExposureRow[] = Array.from(sectorMap, ([sector, v]) => ({
+    sector,
+    company_count: v.count,
+    pct: currentPortfolio.length ? (v.count * 100) / currentPortfolio.length : 0,
+    industries: Array.from(v.industries).sort((a, b) => a.localeCompare(b)),
+    companies: v.companies.sort((a, b) => a.localeCompare(b)),
+  })).sort((a, b) => b.company_count - a.company_count || a.sector.localeCompare(b.sector));
+
+  const breadth = currentPortfolio.length;
+  const sectorHhi = breadth
+    ? sectorExposure.reduce((sum, s) => sum + (s.company_count / breadth) ** 2, 0)
+    : 0;
+  const top = sectorExposure[0] ?? null;
+  const identityRow = identityRows[0];
+  const identity: ProfileIdentity = {
+    investor_key: canonical,
+    name: identityRow?.name ?? null,
+    identity_confidence: selfConfidence ?? identityRow?.identity_confidence ?? null,
+    key_type: identityRow?.key_type ?? null,
+    first_seen: identityRow?.first_seen ?? null,
+    last_seen: identityRow?.last_seen ?? null,
+    snapshots_observed: identityRow?.snapshots_observed ?? 0,
+    match_method: selfMethod,
+    depositories: identityRow?.depositories ?? null,
+    accounts: identityRow?.accounts ?? 0,
+  };
+
   return {
-    identity: identity[0] ?? null,
+    identity,
     currentPortfolio,
     historicalPortfolio,
     sectorExposure,
+    nameVariants,
+    linkedIdentities,
+    accounts,
+    metrics: {
+      breadth,
+      breadth_bucket:
+        breadth === 0 ? "—" : breadth === 1 ? "1" : breadth <= 5 ? "2–5" : breadth <= 20 ? "6–20" : "20+",
+      sector_hhi: Number(sectorHhi.toFixed(4)),
+      concentration_label:
+        breadth === 0
+          ? "—"
+          : sectorHhi >= 0.5
+            ? "Concentrated"
+            : sectorHhi >= 0.25
+              ? "Moderate"
+              : "Diversified",
+      top_sector: top?.sector ?? null,
+      top_sector_pct: top?.pct ?? 0,
+      accounts: accounts.length,
+      depositories: identityRow?.depositories
+        ? identityRow.depositories.split("+").filter(Boolean).length
+        : 0,
+    },
+    resolved_from: key !== canonical ? key : null,
   };
 }
 
@@ -539,13 +823,27 @@ export type PositionRow = {
   source_row: number;
 };
 
+async function sourceKeysFor(canonical: string): Promise<string[]> {
+  const rows = await query<{ source_key: string }>(
+    `SELECT source_key FROM investor_identity_map WHERE canonical_key = '${esc(canonical)}' ORDER BY source_key`
+  );
+  return rows.length ? rows.map((r) => r.source_key) : [canonical];
+}
+
+/** Literal key list: keeps DuckDB from re-planning the PII view join per subquery (0.08s vs 275s). */
+async function sourceKeyLiterals(canonical: string): Promise<string> {
+  return (await sourceKeysFor(canonical)).map((k) => `'${esc(k)}'`).join(", ");
+}
+
 export async function positionDetail(
   key: string,
   isin: string,
   date?: string
 ): Promise<PositionRow[]> {
+  const canonical = await resolveCanonicalKey(key);
+  const keys = await sourceKeyLiterals(canonical);
   const w =
-    `investor_key = '${esc(key)}' AND isin = '${esc(isin)}'` +
+    `investor_key IN (${keys}) AND isin = '${esc(isin)}'` +
     (date ? ` AND benpos_date = DATE '${esc(date)}'` : "");
   return query<PositionRow>(
     `SELECT depository, total_qty, free_qty, pledged_qty, nsdl_bucket_sum, ` +
@@ -583,8 +881,10 @@ export async function positionPii(
   isin: string,
   date?: string
 ): Promise<PositionPii[]> {
+  const canonical = await resolveCanonicalKey(key);
+  const keys = await sourceKeyLiterals(canonical);
   const w =
-    `p.investor_key = '${esc(key)}' AND p.isin = '${esc(isin)}'` +
+    `p.investor_key IN (${keys}) AND p.isin = '${esc(isin)}'` +
     (date ? ` AND p.benpos_date = DATE '${esc(date)}'` : "");
   return query<PositionPii>(
     `SELECT p.source_file, p.source_row, ` +

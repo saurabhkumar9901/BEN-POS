@@ -200,26 +200,27 @@ def _is_lock_error(err: Exception) -> bool:
 
 
 def _write_company_meta(out_root: Path, company_map: str | None) -> str:
-    """Export optional isin -> sector mapping for the UI."""
+    """Export optional isin -> sector/industry mapping for the UI."""
     path = Path(company_map) if company_map else out_root.parent / "company_map.csv"
-    sectors: dict[str, str] = {}
+    meta: dict[str, tuple[str, str]] = {}
     if path.exists():
         with path.open(newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             cols = {(c or "").strip().lower(): c for c in (reader.fieldnames or [])}
-            ic, sc = cols.get("isin"), cols.get("sector")
-            if ic and sc:
+            ic, sc, ind = cols.get("isin"), cols.get("sector"), cols.get("industry")
+            if ic:
                 for row in reader:
                     isin = (row.get(ic) or "").strip()
-                    sector = (row.get(sc) or "").strip()
-                    if isin and sector:
-                        sectors[isin] = sector
+                    sector = (row.get(sc) or "").strip() if sc else ""
+                    industry = (row.get(ind) or "").strip() if ind else ""
+                    if isin and (sector or industry):
+                        meta[isin] = (sector, industry)
     dest = out_root / "company_meta.csv"
     with dest.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["isin", "sector"])
-        for isin in sorted(sectors):
-            writer.writerow([isin, sectors[isin]])
+        writer.writerow(["isin", "sector", "industry"])
+        for isin in sorted(meta):
+            writer.writerow([isin, meta[isin][0], meta[isin][1]])
     return dest.as_posix()
 
 
@@ -277,6 +278,44 @@ def build_db(out_root: str, ca_path: str | None = None,
         con.execute(
             "CREATE OR REPLACE VIEW holdings AS "
             f"SELECT * FROM read_parquet('{uni_glob}', hive_partitioning = false)"
+        )
+        # Canonical identity map (mirrors frontend/lib/views.ts).
+        con.execute(
+            "CREATE OR REPLACE VIEW investor_identity_map AS "
+            "WITH base AS ("
+            "  SELECT investor_key, key_type, identity_confidence, holder1, pin FROM holdings"
+            "), nop_pairs AS ("
+            "  SELECT DISTINCT investor_key, "
+            "    TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(COALESCE(holder1, '')), '[^A-Z0-9 ]', ' ', 'g'), ' +', ' ', 'g')) AS nm, "
+            "    TRIM(COALESCE(pin, '')) AS pin "
+            "  FROM base WHERE COALESCE(key_type, '') <> 'pan' "
+            "    AND COALESCE(holder1, '') <> '' AND pin IS NOT NULL AND TRIM(pin) <> ''"
+            "), pan_pairs AS ("
+            "  SELECT DISTINCT investor_key, "
+            "    TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(COALESCE(holder1, '')), '[^A-Z0-9 ]', ' ', 'g'), ' +', ' ', 'g')) AS nm, "
+            "    TRIM(COALESCE(pin, '')) AS pin "
+            "  FROM base WHERE key_type = 'pan' "
+            "    AND COALESCE(holder1, '') <> '' AND pin IS NOT NULL AND TRIM(pin) <> ''"
+            "), matches AS ("
+            "  SELECT n.investor_key AS source_key, MIN(p.investor_key) AS canonical_key, "
+            "         COUNT(DISTINCT p.investor_key) AS n_cand "
+            "  FROM nop_pairs n JOIN pan_pairs p ON p.nm = n.nm AND p.pin = n.pin "
+            "  WHERE n.nm <> '' GROUP BY n.investor_key"
+            "), self_map AS ("
+            "  SELECT investor_key AS source_key, investor_key AS canonical_key, "
+            "    CASE WHEN MAX(key_type) = 'pan' THEN 'pan' "
+            "         WHEN MAX(key_type) = 'acct' THEN 'account' ELSE 'name' END AS match_method, "
+            "    CASE MAX(identity_confidence) WHEN 'high' THEN 'high' "
+            "         WHEN 'medium' THEN 'medium' ELSE 'low' END AS match_confidence "
+            "  FROM base GROUP BY investor_key"
+            ") "
+            "SELECT s.source_key, "
+            "  COALESCE(m.canonical_key, s.source_key) AS canonical_key, "
+            "  CASE WHEN m.canonical_key IS NOT NULL THEN 'name_pin' ELSE s.match_method END AS match_method, "
+            "  CASE WHEN m.canonical_key IS NOT NULL THEN 'medium' ELSE s.match_confidence END AS match_confidence "
+            "FROM self_map s LEFT JOIN ("
+            "  SELECT source_key, canonical_key FROM matches WHERE n_cand = 1 AND source_key <> canonical_key"
+            ") m ON m.source_key = s.source_key"
         )
         if list(root.glob("benpos_date=*/isin=*/depository=*_unified_safe.parquet")):
             con.execute(
@@ -400,7 +439,7 @@ def build_db(out_root: str, ca_path: str | None = None,
         con.execute(
             "CREATE OR REPLACE TABLE company_meta AS "
             f"SELECT * FROM read_csv('{meta_path}', header = true, "
-            "columns = {'isin': 'VARCHAR', 'sector': 'VARCHAR'})"
+            "columns = {'isin': 'VARCHAR', 'sector': 'VARCHAR', 'industry': 'VARCHAR'})"
         )
         con.execute(BEHAVIOUR_DDL)
         con.execute("DELETE FROM company_behaviour")

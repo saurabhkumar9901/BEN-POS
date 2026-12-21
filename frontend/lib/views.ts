@@ -22,6 +22,59 @@ function has(rel: string): boolean {
   }
 }
 
+function csvHeader(rel: string): string[] {
+  try {
+    const first = fs
+      .readFileSync(path.join(process.cwd(), "..", "processed", rel), "utf8")
+      .split(/\r?\n/, 1)[0];
+    return first
+      .split(",")
+      .map((s) => s.trim().replace(/^"|"$/g, "").toLowerCase());
+  } catch {
+    return [];
+  }
+}
+
+// Canonical identity map: one row per investor_key. PAN keys are already
+// canonical (high); PAN-less account/name keys link to a PAN identity only
+// when normalized name + PIN match a single candidate (medium).
+const IDENTITY_MAP_SQL =
+  "CREATE OR REPLACE VIEW investor_identity_map AS " +
+  "WITH base AS (" +
+  "  SELECT investor_key, key_type, identity_confidence, holder1, pin FROM holdings" +
+  "), nop_pairs AS (" +
+  "  SELECT DISTINCT investor_key, " +
+  "    TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(COALESCE(holder1, '')), '[^A-Z0-9 ]', ' ', 'g'), ' +', ' ', 'g')) AS nm, " +
+  "    TRIM(COALESCE(pin, '')) AS pin " +
+  "  FROM base WHERE COALESCE(key_type, '') <> 'pan' " +
+  "    AND COALESCE(holder1, '') <> '' AND pin IS NOT NULL AND TRIM(pin) <> ''" +
+  "), pan_pairs AS (" +
+  "  SELECT DISTINCT investor_key, " +
+  "    TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(COALESCE(holder1, '')), '[^A-Z0-9 ]', ' ', 'g'), ' +', ' ', 'g')) AS nm, " +
+  "    TRIM(COALESCE(pin, '')) AS pin " +
+  "  FROM base WHERE key_type = 'pan' " +
+  "    AND COALESCE(holder1, '') <> '' AND pin IS NOT NULL AND TRIM(pin) <> ''" +
+  "), matches AS (" +
+  "  SELECT n.investor_key AS source_key, MIN(p.investor_key) AS canonical_key, " +
+  "         COUNT(DISTINCT p.investor_key) AS n_cand " +
+  "  FROM nop_pairs n JOIN pan_pairs p ON p.nm = n.nm AND p.pin = n.pin " +
+  "  WHERE n.nm <> '' GROUP BY n.investor_key" +
+  "), self_map AS (" +
+  "  SELECT investor_key AS source_key, investor_key AS canonical_key, " +
+  "    CASE WHEN MAX(key_type) = 'pan' THEN 'pan' " +
+  "         WHEN MAX(key_type) = 'acct' THEN 'account' ELSE 'name' END AS match_method, " +
+  "    CASE MAX(identity_confidence) WHEN 'high' THEN 'high' " +
+  "         WHEN 'medium' THEN 'medium' ELSE 'low' END AS match_confidence " +
+  "  FROM base GROUP BY investor_key" +
+  ") " +
+  "SELECT s.source_key, " +
+  "  COALESCE(m.canonical_key, s.source_key) AS canonical_key, " +
+  "  CASE WHEN m.canonical_key IS NOT NULL THEN 'name_pin' ELSE s.match_method END AS match_method, " +
+  "  CASE WHEN m.canonical_key IS NOT NULL THEN 'medium' ELSE s.match_confidence END AS match_confidence " +
+  "FROM self_map s LEFT JOIN (" +
+  "  SELECT source_key, canonical_key FROM matches WHERE n_cand = 1 AND source_key <> canonical_key" +
+  ") m ON m.source_key = s.source_key";
+
 function hasSnapshotFiles(): boolean {
   const base = path.join(process.cwd(), "..", "processed", "holdings_snapshot");
   try {
@@ -295,6 +348,7 @@ export function viewStatements(): string[] {
   const p = probe();
   const stmts: string[] = [
     `CREATE OR REPLACE VIEW holdings AS SELECT * FROM read_parquet('${uni}', hive_partitioning = false)`,
+    IDENTITY_MAP_SQL,
   ];
   if (p.safe) {
     stmts.push(
@@ -420,14 +474,24 @@ export function viewStatements(): string[] {
     stmts.push(emptyView("holdings_rotation", ROTATION_COLUMNS));
   }
   if (has("company_meta.csv")) {
-    stmts.push(
-      `CREATE OR REPLACE VIEW company_meta AS SELECT * FROM read_csv('${root}/company_meta.csv', header = true, ` +
-        `columns = {'isin': 'VARCHAR', 'sector': 'VARCHAR'})`
-    );
+    const metaCols = csvHeader("company_meta.csv");
+    if (metaCols.includes("industry")) {
+      stmts.push(
+        `CREATE OR REPLACE VIEW company_meta AS SELECT * FROM read_csv('${root}/company_meta.csv', header = true, ` +
+          `columns = {'isin': 'VARCHAR', 'sector': 'VARCHAR', 'industry': 'VARCHAR'})`
+      );
+    } else {
+      stmts.push(
+        `CREATE OR REPLACE VIEW company_meta AS SELECT isin, sector, CAST(NULL AS VARCHAR) AS industry ` +
+          `FROM read_csv('${root}/company_meta.csv', header = true, ` +
+          `columns = {'isin': 'VARCHAR', 'sector': 'VARCHAR'})`
+      );
+    }
   } else {
     stmts.push(
       `CREATE OR REPLACE VIEW company_meta AS SELECT ` +
-        `CAST(NULL AS VARCHAR) AS isin, CAST(NULL AS VARCHAR) AS sector WHERE FALSE`
+        `CAST(NULL AS VARCHAR) AS isin, CAST(NULL AS VARCHAR) AS sector, ` +
+        `CAST(NULL AS VARCHAR) AS industry WHERE FALSE`
     );
   }
   if (has("overview_stats.csv")) {
