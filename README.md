@@ -95,10 +95,10 @@ similar companies, common holders for 2–10 companies, breadth screen, similar
 investors, bounded seed-based clusters, and a 1–3 hop investor-company graph
 with click-to-expand),
 `/ownership` (Universe / Company tabs: active-holder concentration HHI/Gini,
-top-10/25/50/100 shares, holder-quantity percentiles, broadening/consolidation
-vs a prior observed snapshot, endpoint churn, 4/12/26/52-week retention
-cohorts, long-term holder mix, and depository-mix history; confidence and
-key-type filters constrain every calculation),
+top-10/25/50/100 shares and window changes, holder-quantity percentiles,
+broadening/consolidation vs a prior observed snapshot, endpoint churn,
+4/12/26/52-week retention cohorts, long-term holder mix, and depository-mix
+history; confidence and key-type filters constrain every calculation),
 `/signals` (Companies / Investors tabs: precomputed unusual activity signals —
 company anomaly, unusual entry/exit cluster, emerging ownership cluster;
 persistent accumulator/reducer, investor activity spike — with date/type/
@@ -259,8 +259,11 @@ server + laptop + Actions), `MD_DATABASE` (all three).
   holder and qty shares + bands, no composite stability score). Temporal
   analysis uses each company's observed snapshot sequence: baseline = nearest
   observed snapshot at or before `date − N weeks` (1/4/12/26/52 presets);
-  broadening = holder Δ ≥ +5% and top-10 Δ ≤ 0pp, consolidation = top-10 Δ ≥
-  +1pp and holder Δ ≤ +5%, otherwise neutral (raw deltas always shown). Churn
+  top-10/25/50/100 share deltas (pp) are computed against that baseline and
+  each is sortable on the universe; broadening = holder Δ ≥ +5% and top-10 Δ
+  ≤ 0pp, consolidation = top-10 Δ ≥ +1pp and holder Δ ≤ +5%, otherwise
+  neutral (raw deltas always shown; classification and trend filter use
+  Top-10 Δ). Churn
   compares endpoint active sets (entries = active at end not start, exits =
   active at start not end; churn = (entries + exits) ÷ starting; endpoint
   retention = 1 − exits ÷ starting). Retention cohorts = non-empty entry

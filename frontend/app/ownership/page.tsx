@@ -493,6 +493,9 @@ async function OwnershipContent({ searchParams }: { searchParams: Promise<SP> })
                 ["churn", "Churn"],
                 ["holderChg", "Holder Δ"],
                 ["top10Chg", "Top-10 Δ"],
+                ["top25Chg", "Top-25 Δ"],
+                ["top50Chg", "Top-50 Δ"],
+                ["top100Chg", "Top-100 Δ"],
                 ["name", "Company"],
                 ["isin", "ISIN"],
               ] as const
@@ -553,8 +556,12 @@ async function OwnershipContent({ searchParams }: { searchParams: Promise<SP> })
                   <TrendBadge trend={r.trend} />
                   {r.base_date && (
                     <span className="mt-1 block font-mono text-[9px] text-muted">
-                      vs {r.base_date} · H {fmtSignedPct(r.holder_chg_pct)} · T10{" "}
-                      {fmtSignedPp(r.top10_chg_pp)} · HHI {fmtSignedNum(r.hhi_chg)}
+                      vs {r.base_date} · H {fmtSignedPct(r.holder_chg_pct)} · HHI{" "}
+                      {fmtSignedNum(r.hhi_chg)}
+                      <span className="block">
+                        T10 {fmtSignedPp(r.top10_chg_pp)} · T25 {fmtSignedPp(r.top25_chg_pp)} ·
+                        T50 {fmtSignedPp(r.top50_chg_pp)} · T100 {fmtSignedPp(r.top100_chg_pp)}
+                      </span>
                     </span>
                   )}
                 </td>
@@ -896,6 +903,30 @@ async function OwnershipContent({ searchParams }: { searchParams: Promise<SP> })
                       </td>
                     </tr>
                     <tr>
+                      <td className="px-3 py-[9px] font-bold">Top-25 share</td>
+                      <td className="px-3 py-[9px] text-right">{fmtPct(trend.base_top25_pct)}</td>
+                      <td className="px-3 py-[9px] text-right">{fmtPct(m.top25_pct)}</td>
+                      <td className="px-3 py-[9px] text-right">
+                        {fmtSignedPp(trend.top25_chg_pp)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-3 py-[9px] font-bold">Top-50 share</td>
+                      <td className="px-3 py-[9px] text-right">{fmtPct(trend.base_top50_pct)}</td>
+                      <td className="px-3 py-[9px] text-right">{fmtPct(m.top50_pct)}</td>
+                      <td className="px-3 py-[9px] text-right">
+                        {fmtSignedPp(trend.top50_chg_pp)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-3 py-[9px] font-bold">Top-100 share</td>
+                      <td className="px-3 py-[9px] text-right">{fmtPct(trend.base_top100_pct)}</td>
+                      <td className="px-3 py-[9px] text-right">{fmtPct(m.top100_pct)}</td>
+                      <td className="px-3 py-[9px] text-right">
+                        {fmtSignedPp(trend.top100_chg_pp)}
+                      </td>
+                    </tr>
+                    <tr>
                       <td className="px-3 py-[9px] font-bold">HHI</td>
                       <td className="px-3 py-[9px] text-right">{fmtHhi(trend.base_hhi)}</td>
                       <td className="px-3 py-[9px] text-right">{fmtHhi(m.hhi)}</td>
@@ -1051,6 +1082,8 @@ async function OwnershipContent({ searchParams }: { searchParams: Promise<SP> })
                 "Gini",
                 "Top-10",
                 "Top-25",
+                "Top-50",
+                "Top-100",
                 "LT 12w",
                 "Prior entries",
                 "Prior exits",
@@ -1065,6 +1098,8 @@ async function OwnershipContent({ searchParams }: { searchParams: Promise<SP> })
                   <td className="px-3 py-[9px] text-right">{fmtGini(h.gini)}</td>
                   <td className="px-3 py-[9px] text-right">{fmtPct(h.top10_pct)}</td>
                   <td className="px-3 py-[9px] text-right">{fmtPct(h.top25_pct)}</td>
+                  <td className="px-3 py-[9px] text-right">{fmtPct(h.top50_pct)}</td>
+                  <td className="px-3 py-[9px] text-right">{fmtPct(h.top100_pct)}</td>
                   <td className="px-3 py-[9px] text-right">{fmtPct(h.long_term_12_pct)}</td>
                   <td className="px-3 py-[9px] text-right">
                     {h.prior_entries === null ? "—" : fmtInt(h.prior_entries)}

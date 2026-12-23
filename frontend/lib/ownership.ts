@@ -31,6 +31,9 @@ export const OWNERSHIP_UNIVERSE_SORTS = [
   "churn",
   "holderChg",
   "top10Chg",
+  "top25Chg",
+  "top50Chg",
+  "top100Chg",
   "name",
   "isin",
 ] as const;
@@ -167,6 +170,9 @@ const UNIVERSE_SORTS: Record<OwnershipUniverseSort, string> = {
   churn: "churn_rate",
   holderChg: "holder_chg_pct",
   top10Chg: "top10_chg_pp",
+  top25Chg: "top25_chg_pp",
+  top50Chg: "top50_chg_pp",
+  top100Chg: "top100_chg_pp",
   name: "company_name",
   isin: "isin",
 };
@@ -405,6 +411,9 @@ export type OwnershipUniverseRow = OwnershipMetrics & {
   base_date: string | null;
   holder_chg_pct: number | null;
   top10_chg_pp: number | null;
+  top25_chg_pp: number | null;
+  top50_chg_pp: number | null;
+  top100_chg_pp: number | null;
   hhi_chg: number | null;
   trend: OwnershipTrendLabel | null;
   churn_base_date: string | null;
@@ -472,6 +481,12 @@ function universeParts(opts: {
           CAST(MAX(total_qty) AS DOUBLE) AS base_qty,
           CAST(SUM(CASE WHEN rn_desc <= 10 THEN qty_adj ELSE 0 END) * 100.0
                / NULLIF(MAX(total_qty), 0) AS DOUBLE) AS base_top10_pct,
+          CAST(SUM(CASE WHEN rn_desc <= 25 THEN qty_adj ELSE 0 END) * 100.0
+               / NULLIF(MAX(total_qty), 0) AS DOUBLE) AS base_top25_pct,
+          CAST(SUM(CASE WHEN rn_desc <= 50 THEN qty_adj ELSE 0 END) * 100.0
+               / NULLIF(MAX(total_qty), 0) AS DOUBLE) AS base_top50_pct,
+          CAST(SUM(CASE WHEN rn_desc <= 100 THEN qty_adj ELSE 0 END) * 100.0
+               / NULLIF(MAX(total_qty), 0) AS DOUBLE) AS base_top100_pct,
           CAST(SUM(qty_adj * qty_adj) * 10000.0
                / NULLIF(MAX(total_qty) * MAX(total_qty), 0) AS DOUBLE) AS base_hhi
         FROM base_ranked
@@ -482,6 +497,9 @@ function universeParts(opts: {
           CAST(co.active_holder_count AS BIGINT) AS base_holders,
           CAST(co.total_qty_adj AS DOUBLE) AS base_qty,
           CAST(co.top10_pct AS DOUBLE) AS base_top10_pct,
+          CAST(co.top25_pct AS DOUBLE) AS base_top25_pct,
+          CAST(co.top50_pct AS DOUBLE) AS base_top50_pct,
+          CAST(co.top100_pct AS DOUBLE) AS base_top100_pct,
           CAST(co.hhi AS DOUBLE) AS base_hhi
         FROM trend_dates td
         JOIN company_ownership co ON co.isin = td.isin AND co.benpos_date = td.base_date
@@ -553,6 +571,9 @@ function universeParts(opts: {
         td.base_date,
         bm.base_holders,
         bm.base_top10_pct,
+        bm.base_top25_pct,
+        bm.base_top50_pct,
+        bm.base_top100_pct,
         bm.base_hhi,
         cd.churn_base_date,
         cs.starting_holders,
@@ -593,6 +614,15 @@ function universeParts(opts: {
         CAST(CASE WHEN base_holders > 0
           THEN top10_pct - base_top10_pct
           ELSE NULL END AS DOUBLE) AS top10_chg_pp,
+        CAST(CASE WHEN base_holders > 0
+          THEN top25_pct - base_top25_pct
+          ELSE NULL END AS DOUBLE) AS top25_chg_pp,
+        CAST(CASE WHEN base_holders > 0
+          THEN top50_pct - base_top50_pct
+          ELSE NULL END AS DOUBLE) AS top50_chg_pp,
+        CAST(CASE WHEN base_holders > 0
+          THEN top100_pct - base_top100_pct
+          ELSE NULL END AS DOUBLE) AS top100_chg_pp,
         CAST(CASE WHEN base_holders > 0
           THEN hhi - base_hhi
           ELSE NULL END AS DOUBLE) AS hhi_chg,
@@ -723,6 +753,9 @@ export async function ownershipUniverse(opts: {
         r.base_date === null || r.base_date === undefined ? null : String(r.base_date),
       holder_chg_pct: asNullableNumber(r.holder_chg_pct),
       top10_chg_pp: asNullableNumber(r.top10_chg_pp),
+      top25_chg_pp: asNullableNumber(r.top25_chg_pp),
+      top50_chg_pp: asNullableNumber(r.top50_chg_pp),
+      top100_chg_pp: asNullableNumber(r.top100_chg_pp),
       hhi_chg: asNullableNumber(r.hhi_chg),
       trend:
         r.trend === null || r.trend === undefined
@@ -795,9 +828,15 @@ export type OwnershipTrend = {
   base_date: string | null;
   base_holders: number | null;
   base_top10_pct: number | null;
+  base_top25_pct: number | null;
+  base_top50_pct: number | null;
+  base_top100_pct: number | null;
   base_hhi: number | null;
   holder_chg_pct: number | null;
   top10_chg_pp: number | null;
+  top25_chg_pp: number | null;
+  top50_chg_pp: number | null;
+  top100_chg_pp: number | null;
   hhi_chg: number | null;
   classification: OwnershipTrendLabel | null;
 };
@@ -886,9 +925,15 @@ function computeTrend(
       base_date: null,
       base_holders: null,
       base_top10_pct: null,
+      base_top25_pct: null,
+      base_top50_pct: null,
+      base_top100_pct: null,
       base_hhi: null,
       holder_chg_pct: null,
       top10_chg_pp: null,
+      top25_chg_pp: null,
+      top50_chg_pp: null,
+      top100_chg_pp: null,
       hhi_chg: null,
       classification: null,
     };
@@ -900,6 +945,12 @@ function computeTrend(
       : null;
   const top10Chg =
     base.active_holder_count > 0 ? current.top10_pct - base.top10_pct : null;
+  const top25Chg =
+    base.active_holder_count > 0 ? current.top25_pct - base.top25_pct : null;
+  const top50Chg =
+    base.active_holder_count > 0 ? current.top50_pct - base.top50_pct : null;
+  const top100Chg =
+    base.active_holder_count > 0 ? current.top100_pct - base.top100_pct : null;
   const hhiChg = base.active_holder_count > 0 ? current.hhi - base.hhi : null;
   let classification: OwnershipTrendLabel | null = null;
   if (holderChg !== null && top10Chg !== null) {
@@ -912,9 +963,15 @@ function computeTrend(
     base_date: base.benpos_date,
     base_holders: base.active_holder_count,
     base_top10_pct: base.top10_pct,
+    base_top25_pct: base.top25_pct,
+    base_top50_pct: base.top50_pct,
+    base_top100_pct: base.top100_pct,
     base_hhi: base.hhi,
     holder_chg_pct: holderChg,
     top10_chg_pp: top10Chg,
+    top25_chg_pp: top25Chg,
+    top50_chg_pp: top50Chg,
+    top100_chg_pp: top100Chg,
     hhi_chg: hhiChg,
     classification,
   };
