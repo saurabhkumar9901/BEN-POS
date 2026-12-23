@@ -104,6 +104,7 @@ export async function CompanyScreener({ sp }: { sp: SP }) {
     "retention",
     "churn",
     "largeHolder",
+    "accumStreak",
   ];
   const SORT_LABELS: Record<CompanyScreenerSort, string> = {
     holderChg: "Holder Δ",
@@ -122,6 +123,7 @@ export async function CompanyScreener({ sp }: { sp: SP }) {
     largeHolder: "Large-holder",
     top10: "Top 10",
     hhi: "HHI",
+    accumStreak: "Accum streak",
     name: "Name",
   };
   const rawSort = pickString(sp, "sort").trim();
@@ -456,6 +458,86 @@ export async function CompanyScreener({ sp }: { sp: SP }) {
               inputMode="numeric"
               disabled={!comparison}
               className={temporalClass}
+            />
+          </Field>
+          <Field label="Top-10 change ≤ pp">
+            <Input
+              name="maxTop10ChgPp"
+              defaultValue={filters.maxTop10ChgPp ?? ""}
+              inputMode="decimal"
+              disabled={!comparison}
+              className={temporalClass}
+            />
+          </Field>
+          <Field label="Min CDSL %">
+            <Input
+              name="minCdslPct"
+              defaultValue={filters.minCdslPct ?? ""}
+              inputMode="decimal"
+            />
+          </Field>
+          <Field label="Max CDSL %">
+            <Input
+              name="maxCdslPct"
+              defaultValue={filters.maxCdslPct ?? ""}
+              inputMode="decimal"
+            />
+          </Field>
+          <Field label="Min NSDL %">
+            <Input
+              name="minNsdlPct"
+              defaultValue={filters.minNsdlPct ?? ""}
+              inputMode="decimal"
+            />
+          </Field>
+          <Field label="Max NSDL %">
+            <Input
+              name="maxNsdlPct"
+              defaultValue={filters.maxNsdlPct ?? ""}
+              inputMode="decimal"
+            />
+          </Field>
+          <Field label="Min top state %">
+            <Input
+              name="minTopStatePct"
+              defaultValue={filters.minTopStatePct ?? ""}
+              inputMode="decimal"
+            />
+          </Field>
+          <Field label="Max top state %">
+            <Input
+              name="maxTopStatePct"
+              defaultValue={filters.maxTopStatePct ?? ""}
+              inputMode="decimal"
+            />
+          </Field>
+          <Field label="Anomaly detected">
+            <input
+              name="minAnomaly"
+              type="checkbox"
+              defaultChecked={filters.minAnomaly === true}
+              className="mt-1 h-4 w-4"
+            />
+          </Field>
+          <Field label="Min growth streak">
+            <Input
+              name="minAccumStreak"
+              defaultValue={filters.minAccumStreak ?? ""}
+              inputMode="numeric"
+            />
+          </Field>
+          <Field label="Reference company ISIN">
+            <Input
+              name="referenceIsin"
+              defaultValue={filters.referenceIsin ?? ""}
+              placeholder="INE..."
+            />
+          </Field>
+          <Field label="Min shared holders with ref">
+            <Input
+              name="minSharedHoldersWith"
+              defaultValue={filters.minSharedHoldersWith ?? ""}
+              inputMode="numeric"
             />
           </Field>
         </div>

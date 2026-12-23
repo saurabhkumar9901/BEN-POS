@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MultiSelect } from "@/components/MultiSelect";
 import { CompanyScreener } from "./company-screener";
+import ShareholderScreener from "./shareholder-screener";
 
 type SP = { [k: string]: string | string[] | undefined };
 
@@ -50,7 +51,7 @@ function SortLink({
   );
 }
 
-function HoldingsTabs({ active }: { active: "relationships" | "companies" }) {
+function HoldingsTabs({ active }: { active: "relationships" | "companies" | "shareholders" }) {
   const cls = (on: boolean) =>
     `inline-flex h-9 items-center border-2 border-ink px-4 font-mono text-[11px] font-extrabold tracking-wider uppercase ${
       on ? "bg-ink text-lime" : "bg-panel hover:bg-lime hover:text-ink"
@@ -62,6 +63,9 @@ function HoldingsTabs({ active }: { active: "relationships" | "companies" }) {
       </Link>
       <Link href="/holdings?tab=companies" className={cls(active === "companies")}>
         Companies
+      </Link>
+      <Link href="/holdings?tab=shareholders" className={cls(active === "shareholders")}>
+        Shareholders
       </Link>
     </div>
   );
@@ -83,6 +87,14 @@ async function HoldingsContent({ searchParams }: { searchParams: Promise<SP> }) 
       <div className="space-y-4 pt-6">
         <HoldingsTabs active="companies" />
         <CompanyScreener sp={sp} />
+      </div>
+    );
+  }
+  if (tabRaw === "shareholders") {
+    return (
+      <div className="space-y-4 pt-6">
+        <HoldingsTabs active="shareholders" />
+        <ShareholderScreener sp={sp} />
       </div>
     );
   }

@@ -26,6 +26,7 @@ export const SCREENER_SORTS = [
   "largeHolder",
   "top10",
   "hhi",
+  "accumStreak",
   "name",
 ] as const;
 export type CompanyScreenerSort = (typeof SCREENER_SORTS)[number];
@@ -51,7 +52,18 @@ export type ScreenerFilters = {
   maxChurnRate?: number;
   maxAbsHolderChgPct?: number;
   maxAbsTop10ChgPp?: number;
+  maxTop10ChgPp?: number;
   minActivity?: number;
+  minCdslPct?: number;
+  maxCdslPct?: number;
+  minNsdlPct?: number;
+  maxNsdlPct?: number;
+  minTopStatePct?: number;
+  maxTopStatePct?: number;
+  minAnomaly?: boolean;
+  minAccumStreak?: number;
+  referenceIsin?: string;
+  minSharedHoldersWith?: number;
 };
 
 export type ScreenerPreset = {
@@ -162,6 +174,11 @@ export type CompanyScreenerRow = {
   qty_from: number | null;
   qty_to: number | null;
   qty_chg_pct: number | null;
+  cdsl_pct: number | null;
+  nsdl_pct: number | null;
+  top_state_pct: number | null;
+  anomaly: boolean | null;
+  accum_streak: number | null;
 };
 
 export type CompanyScreenerResult = {
@@ -288,6 +305,7 @@ const SORT_SQL: Record<CompanyScreenerSort, string> = {
   largeHolder: "m.large_holder_changes",
   top10: "m.top10_pct",
   hhi: "m.hhi",
+  accumStreak: "m.accum_streak",
   name: "m.company_name",
 };
 
@@ -304,6 +322,7 @@ const COMPARISON_SORTS = new Set<CompanyScreenerSort>([
   "retention",
   "churn",
   "largeHolder",
+  "accumStreak",
 ]);
 
 function finite(value: number | undefined): number | null {
@@ -349,12 +368,36 @@ function whereSql(filters: ScreenerFilters, comparison: boolean): string {
     numClause(parts, "ABS(m.holder_chg_pct)", "<=", filters.maxAbsHolderChgPct);
     numClause(parts, "ABS(m.top10_chg_pp)", "<=", filters.maxAbsTop10ChgPp);
     numClause(parts, "m.activity", ">=", filters.minActivity);
+    numClause(parts, "m.top10_chg_pp", "<=", filters.maxTop10ChgPp);
+  }
+
+  if (!comparison) {
+    numClause(parts, "m.cdsl_pct", ">=", filters.minCdslPct);
+    numClause(parts, "m.cdsl_pct", "<=", filters.maxCdslPct);
+    numClause(parts, "m.nsdl_pct", ">=", filters.minNsdlPct);
+    numClause(parts, "m.nsdl_pct", "<=", filters.maxNsdlPct);
+    numClause(parts, "m.top_state_pct", ">=", filters.minTopStatePct);
+    numClause(parts, "m.top_state_pct", "<=", filters.maxTopStatePct);
+    numClause(parts, "m.accum_streak", ">=", filters.minAccumStreak);
+    if (filters.minAnomaly) parts.push("m.anomaly = TRUE");
+    if (filters.referenceIsin) {
+      parts.push(`m.isin <> '${esc(filters.referenceIsin)}'`);
+    }
+    if (filters.minSharedHoldersWith !== undefined && filters.referenceIsin) {
+      parts.push(`m.shared_holders_with >= ${Math.floor(filters.minSharedHoldersWith)}`);
+    }
   }
 
   return parts.length ? `WHERE ${parts.join(" AND ")}` : "";
 }
 
-function comparisonCtes(from: string, to: string, material: number, topN: number): string {
+function comparisonCtes(
+  from: string,
+  to: string,
+  material: number,
+  topN: number,
+  referenceIsin?: string
+): string {
   return `
   from_snap AS (
     SELECT isin, investor_key, qty_adj
@@ -469,10 +512,65 @@ function comparisonCtes(from: string, to: string, material: number, topN: number
     FROM decline_seq
     WHERE prev_holders IS NULL OR active_holder_count >= prev_holders
     GROUP BY isin
-  )`;
+  ),
+  company_stats_to AS (
+    SELECT isin,
+      CAST(cdsl_holders AS DOUBLE) / NULLIF(holder_count, 0) AS cdsl_pct,
+      CAST(nsdl_holders AS DOUBLE) / NULLIF(holder_count, 0) AS nsdl_pct
+    FROM company_stats
+    WHERE benpos_date = DATE '${esc(to)}'
+  ),
+  geo_state AS (
+    SELECT s.isin, unnest(string_split(s.states, '+')) AS state_norm
+    FROM holdings_screener s
+    WHERE s.benpos_date = (SELECT MAX(benpos_date) FROM holdings_screener)
+  ),
+  geo_agg AS (
+    SELECT isin, state_norm, COUNT(*) AS state_cnt
+    FROM geo_state
+    GROUP BY isin, state_norm
+  ),
+  geo_total AS (
+    SELECT isin, COUNT(*) AS total_holders
+    FROM holdings_screener
+    WHERE benpos_date = (SELECT MAX(benpos_date) FROM holdings_screener)
+    GROUP BY isin
+  ),
+  geo_concentration AS (
+    SELECT g.isin,
+      CAST(MAX(g.state_cnt * 100.0 / NULLIF(t.total_holders, 0)) AS DOUBLE) AS top_state_pct
+    FROM geo_agg g
+    JOIN geo_total t ON t.isin = g.isin
+    GROUP BY g.isin
+  ),
+  company_anomaly_to AS (
+    SELECT isin, TRUE AS anomaly
+    FROM company_signals
+    WHERE benpos_date = DATE '${esc(to)}' AND signal_type = 'company_anomaly'
+  ),
+  accum_streak_cte AS (
+    SELECT isin,
+      CAST(COALESCE(MIN(rn) - 1, MAX(rn)) AS BIGINT) AS accum_streak
+    FROM decline_seq
+    WHERE prev_holders IS NULL OR active_holder_count > prev_holders
+    GROUP BY isin
+  ),
+  ${referenceIsin ? `shared_holders_cte AS (
+    SELECT b.isin,
+      CAST(COUNT(*) AS BIGINT) AS shared_holders_with
+    FROM holdings_snapshot b
+    WHERE b.benpos_date = DATE '${esc(to)}' AND b.is_active = TRUE AND b.qty_adj > 0
+      AND EXISTS (
+        SELECT 1 FROM holdings_snapshot r
+        WHERE r.benpos_date = DATE '${esc(to)}' AND r.is_active = TRUE AND r.qty_adj > 0
+          AND r.isin = '${esc(referenceIsin)}' AND r.investor_key = b.investor_key
+      )
+    GROUP BY b.isin
+  ),` : ``}
+  `;
 }
 
-function comparisonMetrics(): string {
+function comparisonMetrics(referenceIsin?: string): string {
   return `
   metrics AS (
     SELECT
@@ -526,22 +624,93 @@ function comparisonMetrics(): string {
       CAST(COALESCE(c.top100_pct, 0) AS DOUBLE) AS top100_pct,
       CAST(COALESCE(c.hhi, 0) AS DOUBLE) AS hhi,
       CAST(COALESCE(c.hhi, 0) - b.hhi AS DOUBLE) AS hhi_chg,
-      CAST(COALESCE(c.gini, 0) AS DOUBLE) AS gini
+      CAST(COALESCE(c.gini, 0) AS DOUBLE) AS gini,
+      CAST(COALESCE(cs.cdsl_pct, 0) AS DOUBLE) AS cdsl_pct,
+      CAST(COALESCE(cs.nsdl_pct, 0) AS DOUBLE) AS nsdl_pct,
+      CAST(COALESCE(gc.top_state_pct, 0) AS DOUBLE) AS top_state_pct,
+      CAST(COALESCE(ca.anomaly, FALSE) AS BOOLEAN) AS anomaly,
+      CAST(COALESCE(as_.accum_streak, 0) AS BIGINT) AS accum_streak,
+      CAST(COALESCE(sh.shared_holders_with, 0) AS BIGINT) AS shared_holders_with
     FROM base b
     LEFT JOIN current c ON c.isin = b.isin
     LEFT JOIN pair_metrics p ON p.isin = b.isin
     LEFT JOIN large_holders l ON l.isin = b.isin
     LEFT JOIN exit_baseline eb ON eb.isin = b.isin
     LEFT JOIN decline_streak ds ON ds.isin = b.isin
+    LEFT JOIN company_stats_to cs ON cs.isin = b.isin
+    LEFT JOIN geo_concentration gc ON gc.isin = b.isin
+    LEFT JOIN company_anomaly_to ca ON ca.isin = b.isin
+    LEFT JOIN accum_streak_cte as_ ON as_.isin = b.isin
+    ${referenceIsin ? `LEFT JOIN shared_holders_cte sh ON sh.isin = b.isin` : ``}
   )`;
 }
 
-function staticMetrics(to: string): string {
+function staticMetrics(to: string, referenceIsin?: string): string {
   return `
   current AS (
     SELECT * FROM company_ownership
     WHERE benpos_date = DATE '${esc(to)}' AND active_holder_count > 0
   ),
+  company_stats_to AS (
+    SELECT isin,
+      CAST(cdsl_holders AS DOUBLE) / NULLIF(holder_count, 0) AS cdsl_pct,
+      CAST(nsdl_holders AS DOUBLE) / NULLIF(holder_count, 0) AS nsdl_pct
+    FROM company_stats
+    WHERE benpos_date = DATE '${esc(to)}'
+  ),
+  geo_state AS (
+    SELECT s.isin, unnest(string_split(s.states, '+')) AS state_norm
+    FROM holdings_screener s
+    WHERE s.benpos_date = (SELECT MAX(benpos_date) FROM holdings_screener)
+  ),
+  geo_agg AS (
+    SELECT isin, state_norm, COUNT(*) AS state_cnt
+    FROM geo_state
+    GROUP BY isin, state_norm
+  ),
+  geo_total AS (
+    SELECT isin, COUNT(*) AS total_holders
+    FROM holdings_screener
+    WHERE benpos_date = (SELECT MAX(benpos_date) FROM holdings_screener)
+    GROUP BY isin
+  ),
+  geo_concentration AS (
+    SELECT g.isin,
+      CAST(MAX(g.state_cnt * 100.0 / NULLIF(t.total_holders, 0)) AS DOUBLE) AS top_state_pct
+    FROM geo_agg g
+    JOIN geo_total t ON t.isin = g.isin
+    GROUP BY g.isin
+  ),
+  company_anomaly_to AS (
+    SELECT isin, TRUE AS anomaly
+    FROM company_signals
+    WHERE benpos_date = DATE '${esc(to)}' AND signal_type = 'company_anomaly'
+  ),
+  accum_streak_cte AS (
+    SELECT isin,
+      CAST(COALESCE(MIN(rn) - 1, MAX(rn)) AS BIGINT) AS accum_streak
+    FROM (
+      SELECT isin, benpos_date, active_holder_count,
+        LAG(active_holder_count) OVER (PARTITION BY isin ORDER BY benpos_date) AS prev_holders,
+        ROW_NUMBER() OVER (PARTITION BY isin ORDER BY benpos_date DESC) AS rn
+      FROM company_ownership
+      WHERE benpos_date <= DATE '${esc(to)}'
+    ) d
+    WHERE prev_holders IS NULL OR active_holder_count > prev_holders
+    GROUP BY isin
+  ),
+  ${referenceIsin ? `shared_holders_cte AS (
+    SELECT b.isin,
+      CAST(COUNT(*) AS BIGINT) AS shared_holders_with
+    FROM holdings_snapshot b
+    WHERE b.benpos_date = DATE '${esc(to)}' AND b.is_active = TRUE AND b.qty_adj > 0
+      AND EXISTS (
+        SELECT 1 FROM holdings_snapshot r
+        WHERE r.benpos_date = DATE '${esc(to)}' AND r.is_active = TRUE AND r.qty_adj > 0
+          AND r.isin = '${esc(referenceIsin)}' AND r.investor_key = b.investor_key
+      )
+    GROUP BY b.isin
+  ),` : ``}
   metrics AS (
     SELECT
       c.isin,
@@ -577,8 +746,19 @@ function staticMetrics(to: string): string {
       CAST(c.top100_pct AS DOUBLE) AS top100_pct,
       CAST(c.hhi AS DOUBLE) AS hhi,
       CAST(NULL AS DOUBLE) AS hhi_chg,
-      CAST(c.gini AS DOUBLE) AS gini
+      CAST(c.gini AS DOUBLE) AS gini,
+      CAST(COALESCE(cs.cdsl_pct, 0) AS DOUBLE) AS cdsl_pct,
+      CAST(COALESCE(cs.nsdl_pct, 0) AS DOUBLE) AS nsdl_pct,
+      CAST(COALESCE(gc.top_state_pct, 0) AS DOUBLE) AS top_state_pct,
+      CAST(COALESCE(ca.anomaly, FALSE) AS BOOLEAN) AS anomaly,
+      CAST(COALESCE(as_.accum_streak, 0) AS BIGINT) AS accum_streak,
+      CAST(COALESCE(sh.shared_holders_with, 0) AS BIGINT) AS shared_holders_with
     FROM current c
+    LEFT JOIN company_stats_to cs ON cs.isin = c.isin
+    LEFT JOIN geo_concentration gc ON gc.isin = c.isin
+    LEFT JOIN company_anomaly_to ca ON ca.isin = c.isin
+    LEFT JOIN accum_streak_cte as_ ON as_.isin = c.isin
+    ${referenceIsin ? `LEFT JOIN shared_holders_cte sh ON sh.isin = c.isin` : ``}
   )`;
 }
 
@@ -600,8 +780,8 @@ function buildScreenerSql(opts: {
   const dir = opts.dir === "asc" ? "ASC" : "DESC";
   const offset = (opts.page - 1) * opts.pageSize;
   const ctes = opts.comparison
-    ? comparisonCtes(opts.from, opts.to, material, topN) + "," + comparisonMetrics()
-    : staticMetrics(opts.to);
+    ? comparisonCtes(opts.from, opts.to, material, topN, opts.filters.referenceIsin) + "," + comparisonMetrics(opts.filters.referenceIsin)
+    : staticMetrics(opts.to, opts.filters.referenceIsin);
   const where = whereSql(opts.filters, opts.comparison);
 
   return `
@@ -664,6 +844,11 @@ function rowFrom(raw: Record<string, unknown>): CompanyScreenerRow {
     qty_from: asNullableNumber(raw.qty_from),
     qty_to: asNullableNumber(raw.qty_to),
     qty_chg_pct: asNullableNumber(raw.qty_chg_pct),
+    cdsl_pct: asNullableNumber(raw.cdsl_pct),
+    nsdl_pct: asNullableNumber(raw.nsdl_pct),
+    top_state_pct: asNullableNumber(raw.top_state_pct),
+    anomaly: raw.anomaly === null || raw.anomaly === undefined ? null : Boolean(raw.anomaly),
+    accum_streak: asNullableNumber(raw.accum_streak),
   };
 }
 
@@ -714,5 +899,238 @@ export async function companyScreener(opts: {
     pageSize,
     sort: !comparison && COMPARISON_SORTS.has(sort) ? "holders" : sort,
     dir,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shareholder screener: investor-characteristic filters over the investor universe */
+/* -------------------------------------------------------------------------- */
+
+export type ShareholderScreenerFilters = {
+  q: string;
+  isin?: string[];
+  sector?: string[];
+  depository?: string[];
+  state?: string[];
+  minCompanies?: number;
+  maxCompanies?: number;
+  minHistoricalCompanies?: number;
+  firstSeenFrom?: string;
+  firstSeenTo?: string;
+  lastSeenFrom?: string;
+  lastSeenTo?: string;
+  minAccumStreak?: number;
+  minDurationDays?: number;
+  minTotalQty?: number;
+  maxTotalQty?: number;
+  confidence?: string[];
+  keyType?: string[];
+  sort?: string;
+  dir?: "asc" | "desc";
+  page?: number;
+  pageSize?: number;
+};
+
+export type ShareholderScreenerRow = {
+  investor_key: string;
+  holder: string | null;
+  companies_held: number;
+  historical_companies: number | null;
+  total_qty: number;
+  top_sector: string | null;
+  depository: string | null;
+  states: string | null;
+  first_seen: string | null;
+  last_seen: string | null;
+  accum_streak: number | null;
+  min_duration_days: number | null;
+  identity_confidence: string | null;
+  key_type: string | null;
+};
+
+export type ShareholderScreenerResult = {
+  date: string;
+  rows: ShareholderScreenerRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  sort: string;
+  dir: "asc" | "desc";
+};
+
+function shareholderWhereSql(filters: ShareholderScreenerFilters): string {
+  const parts: string[] = [];
+  const q = filters.q.trim();
+  if (q) {
+    const needle = `%${esc(q.toLowerCase())}%`;
+    parts.push(
+      `(LOWER(COALESCE(i.holder, '')) LIKE '${needle}' OR LOWER(i.investor_key) LIKE '${needle}')`
+    );
+  }
+  if (filters.isin?.length) {
+    const list = filters.isin.map((v) => `'${esc(v)}'`).join(", ");
+    parts.push(`i.isin IN (${list})`);
+  }
+  if (filters.sector?.length) {
+    const list = filters.sector.map((v) => `'${esc(v)}'`).join(", ");
+    parts.push(`EXISTS (SELECT 1 FROM company_meta cm WHERE cm.isin = i.isin AND COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') IN (${list}))`);
+  }
+  if (filters.depository?.length) {
+    const list = filters.depository.map((v) => `'${esc(v)}'`).join(", ");
+    parts.push(`i.depository IN (${list})`);
+  }
+  if (filters.state?.length) {
+    const list = filters.state.map((v) => `'${esc(v)}'`).join(", ");
+    parts.push(`EXISTS (SELECT 1 FROM string_split(i.states, '+') s WHERE s.value IN (${list}))`);
+  }
+  numClause(parts, "i.companies_held", ">=", filters.minCompanies);
+  numClause(parts, "i.companies_held", "<=", filters.maxCompanies);
+  numClause(parts, "i.total_qty", ">=", filters.minTotalQty);
+  numClause(parts, "i.total_qty", "<=", filters.maxTotalQty);
+  numClause(parts, "i.min_duration_days", ">=", filters.minDurationDays);
+  numClause(parts, "i.accum_streak", ">=", filters.minAccumStreak);
+
+  return parts.length ? `WHERE ${parts.join(" AND ")}` : "";
+}
+
+export async function shareholderScreener(opts: {
+  filters: ShareholderScreenerFilters;
+  topN?: number;
+  page?: number;
+  pageSize?: number;
+}): Promise<ShareholderScreenerResult> {
+  const page = Math.max(1, Math.floor(Number(opts.page) || 1));
+  const pageSize = Math.min(100, Math.max(1, Math.floor(Number(opts.pageSize) || 50)));
+  const offset = (page - 1) * pageSize;
+  const sort =
+    opts.filters.sort === "asc" || opts.filters.sort === "desc"
+      ? opts.filters.sort
+      : "companies_held";
+  const dirAscDesc = opts.filters.dir === "asc" ? "asc" : "desc";
+  const dirSql = dirAscDesc === "asc" ? "ASC" : "DESC";
+
+  const dateRows = await query<{ d: string }>(
+    "SELECT MAX(benpos_date) AS d FROM holdings_screener",
+    600_000
+  );
+  const date = dateRows[0]?.d ?? "";
+
+  const where = shareholderWhereSql(opts.filters);
+
+  const sql = `
+  WITH latest AS (
+    SELECT MAX(benpos_date) AS d FROM holdings_screener
+  ),
+  base AS (
+    SELECT investor_key, isin, holder, company_name, depository, accounts, total_qty,
+           states, validation_flags, companies_held, identity_confidence, key_type
+    FROM holdings_screener
+    WHERE benpos_date = (SELECT d FROM latest)
+  ),
+  investor_agg AS (
+    SELECT investor_key,
+      MAX(holder) AS holder,
+      COUNT(DISTINCT isin) AS companies_held,
+      CAST(SUM(total_qty) AS DOUBLE) AS total_qty,
+      MAX(identity_confidence) AS identity_confidence,
+      MAX(key_type) AS key_type,
+      STRING_AGG(DISTINCT depository, '+') AS depositories,
+      STRING_AGG(DISTINCT states, '+') AS states
+    FROM base
+    GROUP BY investor_key
+  ),
+  investor_sector AS (
+    SELECT b.investor_key,
+      COALESCE(NULLIF(TRIM(cm.sector), ''), 'Unclassified') AS sector,
+      COUNT(*) AS sector_companies
+    FROM base b
+    LEFT JOIN company_meta cm ON cm.isin = b.isin
+    GROUP BY b.investor_key, cm.sector
+  ),
+  top_sector AS (
+    SELECT investor_key, sector
+    FROM (
+      SELECT investor_key, sector,
+        ROW_NUMBER() OVER (PARTITION BY investor_key ORDER BY sector_companies DESC, sector) AS rn
+      FROM investor_sector
+    )
+    WHERE rn = 1
+  ),
+  history AS (
+    SELECT investor_key,
+      MIN(benpos_date) AS first_seen,
+      MAX(benpos_date) AS last_seen,
+      COUNT(DISTINCT isin) AS historical_companies,
+      CAST(MIN(duration_days) AS BIGINT) AS min_duration_days,
+      MAX(accum_streak) AS accum_streak
+    FROM holdings_snapshot
+    WHERE is_active = TRUE AND qty_adj > 0
+    GROUP BY investor_key
+  )
+  SELECT ia.investor_key,
+         ia.holder,
+         ia.companies_held,
+         h.historical_companies,
+         ia.total_qty,
+         ts.sector AS top_sector,
+         ia.depositories AS depository,
+         ia.states,
+         h.first_seen,
+         h.last_seen,
+         h.accum_streak,
+         h.min_duration_days,
+         ia.identity_confidence,
+         ia.key_type,
+         COUNT(*) OVER() AS _total
+  FROM investor_agg ia
+  LEFT JOIN history h ON h.investor_key = ia.investor_key
+  LEFT JOIN top_sector ts ON ts.investor_key = ia.investor_key
+  ${where}
+  ORDER BY
+    CASE WHEN '${sort}' = 'companies_held' THEN ia.companies_held END ${dirSql},
+    CASE WHEN '${sort}' = 'total_qty' THEN ia.total_qty END ${dirSql},
+    CASE WHEN '${sort}' = 'holder' THEN ia.holder END ${dirSql},
+    CASE WHEN '${sort}' = 'first_seen' THEN h.first_seen END ${dirSql},
+    CASE WHEN '${sort}' = 'last_seen' THEN h.last_seen END ${dirSql},
+    ia.investor_key ${dirAscDesc === "asc" ? "ASC" : "DESC"}
+  LIMIT ${pageSize} OFFSET ${offset}
+  `;
+
+  const rows = await query<Record<string, unknown> & { _total?: unknown }>(sql, 600_000);
+  let total = rows.length ? Number(rows[0]._total ?? 0) : 0;
+  if (!rows.length && page > 1) {
+    const countRows = await query<{ n: number }>(
+      `WITH latest AS (SELECT MAX(benpos_date) AS d FROM holdings_screener),
+       base AS (SELECT investor_key FROM holdings_screener WHERE benpos_date = (SELECT d FROM latest)),
+       investor_agg AS (SELECT investor_key FROM base GROUP BY investor_key)
+       SELECT COUNT(*) AS n FROM investor_agg ia ${where}`,
+      600_000
+    );
+    total = countRows[0]?.n ?? 0;
+  }
+
+  return {
+    date,
+    rows: rows.map((r) => ({
+      investor_key: String(r.investor_key ?? ""),
+      holder: r.holder === null || r.holder === undefined ? null : String(r.holder),
+      companies_held: asNumber(r.companies_held),
+      historical_companies: asNullableNumber(r.historical_companies),
+      total_qty: asNumber(r.total_qty),
+      top_sector: r.top_sector === null || r.top_sector === undefined ? null : String(r.top_sector),
+      depository: r.depository === null || r.depository === undefined ? null : String(r.depository),
+      states: r.states === null || r.states === undefined ? null : String(r.states),
+      first_seen: r.first_seen === null || r.first_seen === undefined ? null : String(r.first_seen),
+      last_seen: r.last_seen === null || r.last_seen === undefined ? null : String(r.last_seen),
+      accum_streak: asNullableNumber(r.accum_streak),
+      min_duration_days: asNullableNumber(r.min_duration_days),
+      identity_confidence: r.identity_confidence === null || r.identity_confidence === undefined ? null : String(r.identity_confidence),
+      key_type: r.key_type === null || r.key_type === undefined ? null : String(r.key_type),
+    })),
+    total,
+    page,
+    pageSize,
+    sort,
+    dir: dirAscDesc,
   };
 }
