@@ -86,26 +86,24 @@ export function NetworkGraph({
     const map = new Map<string, { x: number; y: number }>();
     const seed = nodes.find((n) => n.depth === 0);
     if (seed) map.set(seed.id, { x: CX, y: CY });
-    const depth1 = nodes
-      .filter((n) => n.depth === 1)
-      .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
-    depth1.forEach((n, i) => {
-      const angle = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(1, depth1.length);
-      map.set(n.id, {
-        x: r1(CX + Math.cos(angle) * 270),
-        y: r1(CY + Math.sin(angle) * 200),
+    const depthRings = new Map<number, { rx: number; ry: number }>([
+      [1, { rx: 200, ry: 150 }],
+      [2, { rx: 320, ry: 225 }],
+      [3, { rx: 430, ry: 280 }],
+    ]);
+    for (const depth of [1, 2, 3]) {
+      const ring = depthRings.get(depth)!;
+      const layer = nodes
+        .filter((n) => (depth === 3 ? n.depth >= 3 : n.depth === depth))
+        .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+      layer.forEach((n, i) => {
+        const angle = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(1, layer.length);
+        map.set(n.id, {
+          x: r1(CX + Math.cos(angle) * ring.rx),
+          y: r1(CY + Math.sin(angle) * ring.ry),
+        });
       });
-    });
-    const depth2 = nodes
-      .filter((n) => n.depth >= 2)
-      .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
-    depth2.forEach((n, i) => {
-      const angle = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(1, depth2.length);
-      map.set(n.id, {
-        x: r1(CX + Math.cos(angle) * 440),
-        y: r1(CY + Math.sin(angle) * 270),
-      });
-    });
+    }
     return map;
   }, [nodes]);
 
@@ -119,7 +117,7 @@ export function NetworkGraph({
   };
 
   const expand = async (node: GraphNode) => {
-    if (node.depth >= 2) return;
+    if (node.depth >= 3) return;
     if (expanded.has(node.id)) return;
     if (loadingId) return;
     if (nodes.length >= initial.caps.max_nodes || edges.length >= initial.caps.max_edges) {
@@ -180,7 +178,7 @@ export function NetworkGraph({
             <span className="inline-block h-3 w-3 rounded-full border border-ink bg-blue" />
             INVESTOR
           </span>
-          <span>CLICK A NODE TO EXPAND ONE HOP · MAX DEPTH 2 FROM SEED</span>
+          <span>CLICK A NODE TO EXPAND ONE HOP · MAX DEPTH 3 FROM SEED</span>
           <span>
             {fmtInt(nodes.length)}/{fmtInt(initial.caps.max_nodes)} NODES ·{" "}
             {fmtInt(edges.length)}/{fmtInt(initial.caps.max_edges)} EDGES
@@ -246,7 +244,7 @@ export function NetworkGraph({
             if (!p) return null;
             const isSeed = n.depth === 0;
             const canExpand =
-              n.depth < 2 &&
+              n.depth < 3 &&
               !expanded.has(n.id) &&
               !loadingId &&
               nodes.length < initial.caps.max_nodes &&
@@ -272,7 +270,7 @@ export function NetworkGraph({
               >
                 <title>
                   {`${nodeTooltip(n)}${
-                    n.depth >= 2
+                    n.depth >= 3
                       ? " · depth cap reached"
                       : expanded.has(n.id)
                         ? " · expanded"

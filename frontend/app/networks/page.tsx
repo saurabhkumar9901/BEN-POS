@@ -1711,7 +1711,7 @@ async function NetworksContent({ searchParams }: { searchParams: Promise<SP> }) 
     } else if (!seed) {
       body = (
         <EmptyBox>
-          Select a company or investor seed to render the bounded 1–2 hop network graph.
+          Select a company or investor seed to render the bounded 1–3 hop network graph.
         </EmptyBox>
       );
     } else if (error) {
@@ -1727,7 +1727,7 @@ async function NetworksContent({ searchParams }: { searchParams: Promise<SP> }) 
         <>
           <Note>
             GRAPH SEED {seedType.toUpperCase()} {result.seed.label} ({result.seed.key}) · INITIAL
-            1-HOP SERVER-RENDERED · CLICK NODES TO EXPAND TO DEPTH 2 · CAPS{" "}
+            1-HOP SERVER-RENDERED · CLICK NODES TO EXPAND TO DEPTH 3 · CAPS{" "}
             {fmtInt(result.caps.max_nodes)} NODES / {fmtInt(result.caps.max_edges)} EDGES
             {result.truncated ? " · TRUNCATED AT CAP" : ""}
           </Note>

@@ -92,7 +92,7 @@ qty, entries/exits/re-entry, duration, streaks, material-change thresholds,
 include-unchanged toggle, observed portfolio rotation),
 `/networks` (Companies / Investors / Graph: observed binary holder overlap,
 similar companies, common holders for 2–10 companies, breadth screen, similar
-investors, bounded seed-based clusters, and a 1–2 hop investor-company graph
+investors, bounded seed-based clusters, and a 1–3 hop investor-company graph
 with click-to-expand),
 `/ownership` (Universe / Company tabs: active-holder concentration HHI/Gini,
 top-10/25/50/100 shares, holder-quantity percentiles, broadening/consolidation
@@ -125,7 +125,8 @@ states),
 `/feed` (Intelligence Feed: ranked weekly importance feed across the full
 universe using consecutive observed snapshot pairs only, mixed company/investor
 cards with transparent 0–100 factor breakdowns, Top 5 strip, kind/signal
-type/severity/search filters, and pagination; single-snapshot datasets show an
+type/severity/search filters, pagination, and a cross-link callout to Networks
+preserving the current observed date; single-snapshot datasets show an
 explanatory empty state and leave latest-date signals on `/signals`),
 `/ingestion` (read-only archive status: S3 ↔ manifest join, CA section, one
 **Ingest now** button with a live log — drops arrive by copying into `data/`,
@@ -246,7 +247,7 @@ server + laptop + Actions), `MD_DATABASE` (all three).
   min(holders A, holders B)), no quantity-weighted similarity; confidence and
   key-type filters constrain the holder universe; seed-based bounded BFS
   clusters (defaults: company edges ≥3 common & Jaccard ≥0.1, shareholder edges
-  ≥2 shared & Jaccard ≥0.5; caps 50 nodes / 200 edges); bounded 1–2 hop graph
+  ≥2 shared & Jaccard ≥0.5; caps 50 nodes / 200 edges); bounded 1–3 hop graph
   (caps 80 nodes / 150 edges, up to 12 neighbors per expansion) rendered with
   custom SVG/HTML and observed holdings only — no coordination, capital-flow or
   causal inference

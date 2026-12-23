@@ -121,6 +121,50 @@ function EmptyBox({ children }: { children: ReactNode }) {
   );
 }
 
+function NetworkCallout({ date }: { date?: string | null }) {
+  const href = (tab?: string) => {
+    const params = new URLSearchParams();
+    if (date) params.set("date", date);
+    if (tab) params.set("tab", tab);
+    const qs = params.toString();
+    return qs ? `/networks?${qs}` : "/networks";
+  };
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border border-ink bg-panel px-[13px] py-[10px]">
+      <div>
+        <div className="font-mono text-[9px] font-extrabold tracking-[0.12em] uppercase">
+          Cross-company &amp; network intelligence
+        </div>
+        <div className="mt-0.5 font-mono text-[9px] leading-relaxed text-muted">
+          Common holders, company overlap, multi-company holders, similar companies/investors,
+          shareholder and company clusters, and the ownership graph live in Networks.
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Link
+          href={href()}
+          className="inline-flex h-8 items-center border-2 border-ink bg-ink px-3 font-mono text-[10px] font-extrabold tracking-wider text-lime uppercase hover:bg-lime hover:text-ink"
+        >
+          Open Networks
+        </Link>
+        {[
+          ["companies", "Companies"],
+          ["investors", "Investors"],
+          ["graph", "Graph"],
+        ].map(([tab, label]) => (
+          <Link
+            key={tab}
+            href={href(tab)}
+            className="inline-flex h-8 items-center border border-ink bg-panel px-2.5 font-mono text-[10px] font-bold uppercase hover:bg-lime"
+          >
+            {label}
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block">
@@ -484,6 +528,7 @@ async function FeedContent({ searchParams }: { searchParams: Promise<SP> }) {
             kicker="INTELLIGENCE FEED"
             title="Surface the most important ownership changes each week."
           />
+          <NetworkCallout />
           <ErrorBox>{err.message}</ErrorBox>
           <Link
             href="/feed"
@@ -511,6 +556,7 @@ async function FeedContent({ searchParams }: { searchParams: Promise<SP> }) {
             </span>
           }
         />
+        <NetworkCallout date={result.latest_date} />
         {result.snapshot_count === 0 ? (
           <EmptyBox>
             Intelligence Feed needs holdings snapshots. Upload a BENPOS drop to begin.
@@ -576,6 +622,8 @@ async function FeedContent({ searchParams }: { searchParams: Promise<SP> }) {
           query={selectorQuery.toString()}
         />
       </div>
+
+      <NetworkCallout date={result.to} />
 
       <Note>
         Ranking compares consecutive observed snapshots only:{" "}

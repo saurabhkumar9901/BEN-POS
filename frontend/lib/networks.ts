@@ -933,6 +933,7 @@ export const NETWORK_CLUSTER_MAX_EDGES = 200;
 export const NETWORK_GRAPH_MAX_NODES = 80;
 export const NETWORK_GRAPH_MAX_EDGES = 150;
 export const NETWORK_GRAPH_EXPAND_LIMIT = 12;
+export const NETWORK_GRAPH_MAX_DEPTH = 3;
 
 export type NetworkClusterEdge = {
   source: string;
@@ -1460,7 +1461,11 @@ export async function networkGraphExpand(opts: {
     throw new NetworkQueryError("node_type must be company or investor");
   }
   const depth = intAtLeast(opts.nodeDepth, 0, 0, "nodeDepth");
-  if (depth >= 2) throw new NetworkQueryError("nodeDepth must be 0 or 1");
+  if (depth >= NETWORK_GRAPH_MAX_DEPTH) {
+    throw new NetworkQueryError(
+      `nodeDepth must be between 0 and ${NETWORK_GRAPH_MAX_DEPTH - 1}`
+    );
+  }
   const remainingNodes = Math.min(
     NETWORK_GRAPH_MAX_NODES,
     intAtLeast(opts.remainingNodes, NETWORK_GRAPH_MAX_NODES, 0, "remainingNodes")
