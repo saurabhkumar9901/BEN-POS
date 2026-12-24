@@ -34,7 +34,7 @@ export async function Shell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[236px] flex-col bg-ink px-[18px] py-6 text-white md:flex">
+      <aside className="fixed inset-y-0 left-0 z-40 w-[236px] flex-col bg-ink px-[18px] py-6 text-white md:flex">
         <Link href="/" className="flex items-center gap-[11px] px-1 pb-7">
           <span className="grid h-11 w-11 -rotate-3 place-items-center border-2 border-lime font-mono text-sm font-extrabold text-lime">
             B/P
